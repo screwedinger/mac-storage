@@ -45,6 +45,12 @@ Finder reveal, Open and the optional previously enabled Trash workflow are uncha
 
 **History** provides weekly/monthly summaries over the lightweight measurements from all saved reports on disk (full details still obey the viewer memory cap). It compares the end of each recorded period with the previous recorded period end, displaying actual observed dates, cycle-count difference, 30-day equivalent cycle rate, free-space and allocation changes, and last observed health. The first period compares its own earliest/latest samples. Missing intervals are not filled with invented readings, and a single initial snapshot yields no change. Matching scope and APFS capacity are used as a comparability check, assuming this is the same Mac.
 
+## V10.1 — Live and Power layout corrections
+
+Live and Power use compact diagnostic layouts instead of inheriting the Overview hero. Live hides the folder field until a custom scope is selected, shows scan status and temporary index allocation alongside the measured free space, and uses separate storage and power traces. Measured free-space dips can include the audit's own scratch database; they are not necessarily user-file changes.
+
+Power defaults to a live controller reading when opened through the local server, with an explicit Saved snapshot switch. A missing or stale live reading is labeled and may fall back to the selected snapshot. Flat health and cycle histories are summarized rather than occupying the first screen; their plots remain available. Charts use fewer visible points, integer cycle ticks, and gaps for missed live intervals. Electrical and snapshot process details remain accessible. No changes to the scanner, server endpoints, recording cadence, or report storage. Pull and restart the existing launcher.
+
 ## V10 — interface and live overview
 
 The dashboard has been reorganized around one storage summary and a history chart. The current available and used/unavailable space is refreshed from the existing lightweight filesystem endpoint while Overview is visible (without starting a new file scan). The selected inventory date remains visible and all per-file/category/app details still use that saved inventory. If live readings are stale or unavailable, the overview explicitly falls back to the saved measurement. Usable filesystem capacity is distinct from APFS container accounting.
