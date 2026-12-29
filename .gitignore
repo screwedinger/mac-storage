@@ -6,3 +6,6 @@ __pycache__/
 *.txt
 reports/
 *.log
+*.dylib
+*.so
+.build-native-*/

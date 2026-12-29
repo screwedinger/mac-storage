@@ -179,7 +179,7 @@ def detail_group(p):
         return "Developer locations"
     return None
 
-VERSION = "2.0.0"
+VERSION = "4.0.0"
 DEFAULT_ROOT = "/System/Volumes/Data"
 SCHEMA_VERSION = 2
 CACHE_NAMES = {"cache", "caches", "code cache", "gpucache", "shadercache",
@@ -422,7 +422,12 @@ class Monitor:
     def export(self):
         a = self.audit
         now = usage()
-        return {"scan_seconds": round(a.scan_seconds, 4),
+        return {"engine": a.engine,
+                "metadata_strategy": ("readdir_fstatat_batched" if a.native_eager else
+                                      "readdir_batched_lstat_filtered" if a.native is not None else "scandir_lstat"),
+                "native_batches": a.native.batches if a.native is not None else 0,
+                "native_records": a.native.records if a.native is not None else 0,
+                "scan_seconds": round(a.scan_seconds, 4),
                 "total_seconds": round(time.monotonic()-a.start, 4),
                 "entries_per_second": round(a.visited/max(0.000001, a.scan_seconds), 2),
                 "user_cpu_seconds": round(now["user_cpu_seconds"]-self.start_usage["user_cpu_seconds"], 4),
@@ -482,7 +487,7 @@ class Frame:
     start_entries: int = 0
 
 class Audit:
-    def __init__(self, root, limit=25, progress=5, share=False, profile="full", includes=(), tree_nodes=1500, tree_min=4*1024**2, tree_depth=16, slow=0.5, model_details=False):
+    def __init__(self, root, limit=25, progress=5, share=False, profile="full", includes=(), tree_nodes=1500, tree_min=4*1024**2, tree_depth=16, slow=0.5, model_details=False, engine="python"):
         self.root = os.path.abspath(root)
         self.limit = limit
         self.progress = progress
@@ -524,6 +529,12 @@ class Audit:
         self.model_blobs = {}
         self.model_truncated = False
         self.model_errors = 0
+        self.engine = engine
+        self.native = None
+        if engine == "native":
+            from native_scan import NativeBackend
+            self.native = NativeBackend()
+        self.native_eager = self.native is not None and profile == "full"
         self.monitor = Monitor(self, progress, slow)
 
     def path_value(self, path):
@@ -574,8 +585,11 @@ class Audit:
             self.cleanup_totals["not flagged"].add(sz)
         return sz
 
-    def open_dir(self, path):
+    def open_dir(self, path, st):
         try:
+            if self.native is not None:
+                return self.monitor.call("native_open", path, self.native.open, path, st,
+                                         self.monitor, eager=self.native_eager)
             return self.monitor.call("scandir_open", path, os.scandir, path)
         except OSError as exc:
             self.error(path, exc)
@@ -609,12 +623,13 @@ class Audit:
         dev = st.st_dev
         root_sz = self.count((), st, "Filesystem root")
         self.visited = self.directories = 1
-        stack = [Frame(self.root, (), self.open_dir(self.root), root_sz, None, False, False)]
+        stack = [Frame(self.root, (), self.open_dir(self.root, st), root_sz, None, False, False)]
         try:
             while stack:
                 frame = stack[-1]
                 try:
-                    entry = self.monitor.call("directory_next", frame.path, next, frame.iterator)
+                    entry = (next(frame.iterator) if self.native is not None else
+                             self.monitor.call("directory_next", frame.path, next, frame.iterator))
                 except (StopIteration, OSError) as exc:
                     if isinstance(exc, OSError):
                         self.error(frame.path, exc)
@@ -631,7 +646,8 @@ class Audit:
                         self.pruned_examples.append(self.path_value(entry.path))
                     continue
                 try:
-                    st = self.monitor.call("entry_stat", entry.path, entry.stat, follow_symlinks=False)
+                    st = (entry.stat(follow_symlinks=False) if self.native_eager else
+                          self.monitor.call("entry_stat", entry.path, entry.stat, follow_symlinks=False))
                 except OSError as exc:
                     self.error(entry.path, exc)
                     continue
@@ -664,7 +680,7 @@ class Audit:
                     if group == "AI locations" and home_tail(parts) and home_tail(parts)[0] == ".cache":
                         extra = "Cache owners"
                     entered = time.monotonic()
-                    stack.append(Frame(entry.path, parts, self.open_dir(entry.path), sz, locked,
+                    stack.append(Frame(entry.path, parts, self.open_dir(entry.path, st), sz, locked,
                                        frame.inside_app or is_app, frame.inside_dep or is_dep, group, extra,
                                        owner, candidate, bool(candidate and not frame.candidate), entered, self.visited))
                 else:
@@ -955,6 +971,7 @@ def compare_reports(current, previous):
     p,q = current["performance"],previous["performance"]
     return {"comparable":True, "previous_timestamp_utc":previous.get("timestamp_utc"),
             "previous_scanner_version":previous.get("scanner_version"),
+            "engine":p.get("engine","python"), "previous_engine":q.get("engine","python"),
             "scan_seconds_change":round(p["scan_seconds"]-q["scan_seconds"],3),
             "scan_speed_ratio":round(q["scan_seconds"]/max(p["scan_seconds"],1e-9),3),
             "entries_per_second_change":round(p["entries_per_second"]-q["entries_per_second"],2),
@@ -998,7 +1015,7 @@ def print_v2(report):
     for err in a["errors"]: print("  "+err)
     p=report["performance"]
     print("\n=== STATISTICS & SLOW OPERATIONS ===")
-    print(f"Version {VERSION} | scan {p['scan_seconds']:.3f}s | APFS {a['metadata_seconds']:.3f}s | total {p['total_seconds']:.3f}s")
+    print(f"Version {VERSION} | engine {p.get('engine', 'python')} | scan {p['scan_seconds']:.3f}s | APFS {a['metadata_seconds']:.3f}s | total {p['total_seconds']:.3f}s")
     print(f"Entries/s: {p['entries_per_second']:,.0f} | CPU user {p['user_cpu_seconds']:.2f}s | system {p['system_cpu_seconds']:.2f}s | peak RSS {fmt(p['peak_rss_bytes'])}")
     print(f"Slow operations >= {p['slow_operation_threshold_seconds']}s: {p['slow_operation_count']}")
     for op,stats in p["operation_totals"].items():
@@ -1031,6 +1048,8 @@ def write_json_new(path, report):
 def parse_args():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version",action="version",version=VERSION)
+    parser.add_argument("--engine",choices=["python","native"],default="python",
+                        help="metadata reader; native requires explicit local build (experimental)")
     parser.add_argument("--top",type=int,default=30)
     parser.add_argument("--progress",type=float,default=2.0,help="heartbeat interval seconds (0 to disable)")
     parser.add_argument("--slow",type=float,default=0.5,help="slow operation threshold seconds")
@@ -1078,8 +1097,12 @@ def main():
             print("Cannot read previous report:", type(exc).__name__,file=sys.stderr); return 2
     if args.json and args.json!="-" and os.path.lexists(args.json):
         print("JSON destination exists; choose a new filename.",file=sys.stderr); return 2
-    audit=Audit(root,args.top,args.progress,args.share,args.profile,args.includes,
-                args.tree_nodes,int(args.tree_min_mib*1024**2),args.tree_depth,args.slow,args.model_details)
+    try:
+        audit=Audit(root,args.top,args.progress,args.share,args.profile,args.includes,
+                    args.tree_nodes,int(args.tree_min_mib*1024**2),args.tree_depth,args.slow,args.model_details,args.engine)
+    except (OSError, ImportError, AttributeError) as exc:
+        print("Cannot initialize metadata engine:", exc, file=sys.stderr); return 2
+    print("Metadata engine:", args.engine, file=sys.stderr)
     if args.profile!="full":
         print(f"PARTIAL scan profile: {args.profile}; skipped roots are not measured.",file=sys.stderr)
     audit.monitor.start()

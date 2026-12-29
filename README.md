@@ -1,6 +1,6 @@
 # mac-storage-audit
 
-A read-only, offline macOS disk-usage scanner. V1 is retained unchanged in Git history as a performance baseline; the active scanner is always `audit.py`. V2 adds structured reporting and live diagnostics. V3, **Storage Atlas**, adds a standalone interactive viewer for those reports without changing the scanner. No third-party Python packages are required, and no deletion or network access is performed.
+A read-only, offline macOS disk-usage scanner. V1 is retained unchanged in Git history as a performance baseline; the active scanner is always `audit.py`. V2 adds structured reporting and live diagnostics. V3, **Storage Atlas**, adds a standalone interactive viewer. V4 adds an experimental C-backed metadata reader and an interleaved benchmark; Python remains the default. No third-party Python packages are required, and no deletion or network access is performed.
 
 ## Run on macOS
 
@@ -18,6 +18,40 @@ sudo /usr/bin/python3 ~/Developer/mac-storage/audit.py --json "$HOME/Desktop/sto
 ```
 
 Review new source before running with administrator privileges. Use `sudo` only for the scan, not Git, to avoid granting the Git operation root privileges or creating root-owned repository files. The scanner refuses to overwrite an existing JSON report. Progress is printed to stderr; `--json -` outputs JSON only to stdout. If `/usr/bin/python3` is unavailable, use the absolute path of an existing Python 3.8+ interpreter.
+
+## V4 — native metadata prototype
+
+Use the same `audit.py` command as before. It still defaults to the standard-library Python engine. The experimental C reader is explicitly opt-in and does **not** replace classification, hard-link accounting, APFS reconciliation, or JSON generation. It batches `readdir` / `fstatat(AT_SYMLINK_NOFOLLOW)` metadata calls, using fixed-size buffers and directory-relative lookups. Filtered profiles enumerate names first and stat only included entries. The C path verifies directory identity before entering it; no arbitrary file contents are read.
+
+### Build and benchmark
+
+If the existing macOS developer tools are already present, build **without sudo**:
+
+```bash
+cd ~/Developer/mac-storage && git pull --ff-only && /usr/bin/python3 build_native.py
+```
+
+This creates a local ignored library and checks the ABI/source fingerprint. It does not install software or require the network. If there is no existing C compiler, continue using Python. Re-run the build command after pulling updates; unchanged native source is reused.
+
+Benchmark both engines on the same requested scope, alternating pair order:
+
+```bash
+sudo /usr/bin/python3 ~/Developer/mac-storage/benchmark.py --runs 2
+```
+
+This runs four read-only scans, keeps audit details in memory, prints median traversal/wall time, throughput, peak process RSS, and accounting equivalence (including categories, tree, rankings, apps, hardlinks, permission counts). An optional `--json NEW_PATH` writes only aggregate benchmark results. A live filesystem can change between runs; if totals differ, do not interpret the ratio as a like-for-like performance improvement. Run on the same Mac with comparable permissions and workload. Cache effects cannot be eliminated completely.
+
+Try a native audit if the benchmark confirms equivalent accounting:
+
+```bash
+sudo /usr/bin/python3 ~/Developer/mac-storage/audit.py --engine native --model-details --json "$HOME/Desktop/storage-$(date +%Y%m%d-%H%M%S).json"
+```
+
+Only use sudo after reviewing pulled source and building the library as your normal user. The native reader is fail-closed if missing, stale or incompatible; select `--engine python` (or omit the flag) to use the baseline. JSON retains schema 2, and the viewer identifies engine, strategy, batches, and records.
+
+### Current measurements (Linux synthetic fixture, not M4)
+
+On a 50,000-file fixture, three alternating pairs produced matching accounting in every pair. Final medians: Python 0.470 s vs C-backed 0.410 s traversal (1.146x ratio); peak process RSS around 17.1 vs 18.2 MiB. The first iteration showed a much smaller difference. These are local synthetic results, not a claim of APFS performance or a guaranteed speedup. The larger improvement opportunity is an APFS-native bulk-attribute reader using `getattrlistbulk`, whose allocation, identity and mount handling semantics still require real macOS parity tests. V4 deliberately uses ordinary stat metadata for accuracy.
 
 The V1 baseline can be extracted without changing your branch:
 
@@ -68,7 +102,7 @@ Free-space change means the net change in APFS container availability, not the a
 - **History:** local snapshots, free-space and scanned-allocation trends, previous-scan deltas, portable archive, local-history controls.
 - **Compare scans:** load two or more reports, choose a baseline, and examine storage/scan differences for comparable scopes. Only matching retained paths are measured; absence from the bounded tree is not evidence of deletion.
 
-The viewer is strictly read-only relative to the audited files. It never searches the live filesystem or requests elevated access; copying a path is explicitly user-initiated. APFS reconciliation and app attribution retain the scanner's limitations. A matching requested scope alone does not guarantee equal access permissions or filesystem state. The scanner remains version 2.0.0; V3 refers to the viewer/project release.
+The viewer is strictly read-only relative to the audited files. It never searches the live filesystem or requests elevated access; copying a path is explicitly user-initiated. APFS reconciliation and app attribution retain the scanner's limitations. A matching requested scope alone does not guarantee equal access permissions or filesystem state. V4 reports still use schema version 2 and remain compatible with V2/V3 viewers.
 
 ## Data contract
 
@@ -89,6 +123,8 @@ Performance includes scan time, total time up through report aggregation, CPU us
 
 ```bash
 python3 -m unittest -v test_audit_v2.py
+# After building native reader:
+python3 -m unittest -v test_native.py
 ```
 
 Tests use temporary synthetic files only, including mocked APFS metadata and a simulated blocked filesystem call. On-device benchmarking of V1 vs V2 should use the same root, full profile, permissions, workload and repeated alternating runs; filesystem caching and changing directories can affect timings. V2 instrumentation has overhead.
@@ -105,4 +141,5 @@ This runs all view-rendering paths using a minimal DOM stand-in and a synthetic 
 
 1. V1 baseline and V2 scanner (completed).
 2. V3.1 standalone viewer, scan comparisons and local history (implemented; browser visual/persistence QA on macOS pending).
-3. After benchmarking real scans, consider a native macOS C/Swift bulk-metadata scanner. Keep the JSON contract stable.
+3. V4: C-backed batched metadata and benchmark (implemented; macOS parity/performance pending).
+4. Evaluate APFS-specific bulk metadata after on-device baselines. Keep the JSON contract stable.
