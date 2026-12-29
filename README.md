@@ -36,7 +36,7 @@ Optional flags:
 - `--compare ~/Desktop/storage-v2.json`: compare a new scan with an earlier V2 JSON report; comparisons require the same requested scope.
 - `--share`: redact paths and app/model names. Per-run anonymized IDs prevent path-level diffs.
 
-## V3 — Storage Atlas
+## V3.1 — Storage Atlas
 
 Pull the latest source into the existing clone and open the viewer:
 
@@ -46,7 +46,17 @@ cd ~/Developer/mac-storage && git pull --ff-only && open viewer.html
 
 Choose an existing schema-2 JSON report, or drag and drop it onto the page. No new scan is needed. To collect a fresh report, use the scanner command above; add `--model-details` if you also want Ollama reference sizes.
 
-The standalone HTML runs entirely in the browser with no server, installation, external libraries, analytics, or network requests. Reports are read into memory from your explicit file selection and are not persisted by the viewer. Reloading clears them. Do not publish reports: they can contain personal path names.
+The standalone HTML runs entirely in the browser with no server, installation, external libraries, analytics, or network requests. V3.1 has a compact collapsible sidebar, flat dashboard, and **local scan history**. Imported reports are saved automatically in IndexedDB when supported by the browser. Your JSON files are never modified. Do not publish reports or history archives: they can contain personal path names.
+
+### Track storage changes
+
+1. Import your existing JSON report into the viewer.
+2. After manually cleaning up your Mac, run the existing scanner command to create a new JSON report.
+3. Import the new JSON. The Overview selects the newest scan and shows the net free-space change compared with the nearest earlier scan with matching requested scope. Open History to see chronological changes, or Compare scans for category/app/path differences.
+
+History saves up to 30 reports / 100 MiB of report input (50 MiB per report) and never silently evicts earlier reports. Use **Export history** to download a private archive, or remove old snapshots using **Forget**. **Pause saving** prevents persistence of future imports but doesn't remove prior saved history. Forget/Forget all only remove viewer history, not your original JSON or scanned files. If your browser restricts IndexedDB for local HTML files, imports work for the current session and can be exported as a portable archive. For persistent history, use the same browser and file location; browser data can be cleared or evicted. The viewer always remains read-only relative to scanned files.
+
+Free-space change means the net change in APFS container availability, not the amount of file data you personally deleted. Scan allocation can differ from true space reclaimed because of snapshots, clones, protected paths and other writes. Comparisons assume the same disk when scope and reported container capacity match; the report cannot prove disk identity.
 
 - **Overview:** APFS container, free space, volume and snapshot metadata, disjoint categories, top-level groups, report integrity.
 - **Explorer:** zoomable proportional treemap, expandable folder tree, connected hierarchy, category view, search, and allocated/logical size switch. The bounded report retains only selected folders and ranked files; unrepresented entries remain aggregated rather than invented.
@@ -55,7 +65,8 @@ The standalone HTML runs entirely in the browser with no server, installation, e
 - **Cleanup advisor:** ranked candidates and risk groups, advisory only. No deletion, automatic cleanup, or claimed recoverable capacity.
 - **Models & tools:** model inventory, dependency types, developer and AI locations.
 - **Performance:** traversal time, memory, CPU, throughput, sampled time series, slow operations, and access errors.
-- **Compare scans:** load two or more reports, choose a baseline, and examine storage/scan differences for comparable scopes. Only matching retained paths are compared; absence from the bounded tree is not evidence of deletion.
+- **History:** local snapshots, free-space and scanned-allocation trends, previous-scan deltas, portable archive, local-history controls.
+- **Compare scans:** load two or more reports, choose a baseline, and examine storage/scan differences for comparable scopes. Only matching retained paths are measured; absence from the bounded tree is not evidence of deletion.
 
 The viewer is strictly read-only relative to the audited files. It never searches the live filesystem or requests elevated access; copying a path is explicitly user-initiated. APFS reconciliation and app attribution retain the scanner's limitations. A matching requested scope alone does not guarantee equal access permissions or filesystem state. The scanner remains version 2.0.0; V3 refers to the viewer/project release.
 
@@ -88,10 +99,10 @@ Optional viewer logic test (requires Node.js for development only, not for using
 node test_viewer.cjs
 ```
 
-This runs all view-rendering paths using a minimal DOM stand-in and a synthetic report generated by the real scanner. It checks the accounting invariants, treemap areas, comparison and invalid schema/scope behavior. It does not substitute for full browser layout testing.
+This runs all view-rendering paths using a minimal DOM stand-in and a synthetic report generated by the real scanner. It checks accounting invariants, treemap areas, sidebar state, comparisons, local-history state, restore, archive import, deduplication, pause/forget and storage-unavailable fallback. IndexedDB transactions and the DOM are simulated; this does not substitute for real browser persistence or layout testing.
 
 ## Roadmap
 
 1. V1 baseline and V2 scanner (completed).
-2. V3 standalone viewer and scan comparisons (completed; browser visual QA on macOS pending).
+2. V3.1 standalone viewer, scan comparisons and local history (implemented; browser visual/persistence QA on macOS pending).
 3. After benchmarking real scans, consider a native macOS C/Swift bulk-metadata scanner. Keep the JSON contract stable.

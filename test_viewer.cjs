@@ -12,8 +12,12 @@ class Node{
 }
 const ids={}; const document={getElementById:k=>ids[k]??=new Node(),documentElement:new Node('html'),createElement:t=>new Node(t),createElementNS:(_,t)=>new Node(t),createTextNode:t=>Object.assign(new Node('#text'),{_text:String(t)}),addEventListener:()=>{},querySelector:()=>null,activeElement:null};
 const html=fs.readFileSync(path.join(__dirname,'viewer.html'),'utf8');let js=html.match(/<script>([\s\S]*?)<\/script>/)[1];
-js=js.replace(/render\(\);\s*\}\)\(\);/, 'globalThis.t={loadFiles,go,validate,childItems,chooseNode,setExplorerView,switchReport,current,data,squarify,details,close};render();})();');
-vm.runInNewContext(js,{document,Node,window:{scrollTo(){}},console,clearTimeout(){},setTimeout(){return 1},navigator:{clipboard:{writeText(){}}},globalThis:globalThis});
+js=js.replace('const historyReady=restoreHistory();', 'const historyReady=restoreHistory();globalThis.t={loadFiles,go,validate,childItems,chooseNode,setExplorerView,switchReport,current,data,squarify,details,close,historyReady,priorScan,freeDelta,diffRows,forgetReport,clearHistory,toggleRemember,scanKey,chronological,historyStatus,restoreHistory,apfsComparable};');
+// Minimal IndexedDB stand-in verifies transaction sequencing, not browser storage behavior.
+const stores=new Map([["reports",new Map()],["settings",new Map()]]);
+const db={objectStoreNames:{contains:n=>stores.has(n)},transaction(name,mode){const tx={objectStore(){const m=stores.get(name);function op(fn){const req={};queueMicrotask(()=>{try{req.result=fn();tx.oncomplete?.()}catch(e){tx.error=e;tx.onerror?.()}});return req}return {get:k=>op(()=>m.get(k)),getAll:()=>op(()=>[...m.values()]),put:(v,k)=>op(()=>{m.set(k??v.key,structuredClone(v));return k??v.key}),delete:k=>op(()=>m.delete(k)),clear:()=>op(()=>m.clear())}}};return tx}};
+const indexedDB={open(){const r={};queueMicrotask(()=>{r.result=db;r.onsuccess?.()});return r}};
+function boot(storage=indexedDB){vm.runInNewContext(js,{document,Node,indexedDB:storage,TextEncoder,window:{scrollTo(){}},console,clearTimeout(){},setTimeout(){return 1},confirm:()=>true,navigator:{clipboard:{writeText(){}}},globalThis:globalThis})}boot();
 async function main(){
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'storage-test-'));
 try{
@@ -22,26 +26,44 @@ fs.mkdirSync(path.join(fixture,'Users','synthetic','Library','Caches','demo'),{r
 fs.mkdirSync(path.join(fixture,'Users','synthetic','Desktop'),{recursive:true});
 fs.writeFileSync(path.join(fixture,'Users','synthetic','Desktop','demo.bin'),Buffer.alloc(16384,1));
 fs.writeFileSync(path.join(fixture,'Users','synthetic','Library','Caches','demo','cache.bin'),Buffer.alloc(32768,2));
-const d=JSON.parse(cp.execFileSync(process.env.PYTHON||'python3',[path.join(__dirname,'audit.py'),'--root',fixture,'--tree-min-mib','0','--progress','0','--json','-'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+const d=process.env.REPORT_FILE?JSON.parse(fs.readFileSync(process.env.REPORT_FILE,'utf8')):JSON.parse(cp.execFileSync(process.env.PYTHON||'python3',[path.join(__dirname,'audit.py'),'--root',fixture,'--tree-min-mib','0','--progress','0','--json','-'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+// Make deterministic timestamps and APFS quantities for comparison.
+if(!process.env.REPORT_FILE){d.timestamp_utc='2026-12-29T00:00:00Z';d.apfs.container_capacity_bytes=250e9;d.apfs.container_free_bytes=20e9;}
 const size=JSON.stringify(d).length;
 assert.ok(Object.values(t.validate(d).checks).every(Boolean),JSON.stringify(t.validate(d).checks));
 await t.loadFiles([{name:'synthetic-local.json',size:size,text:async()=>JSON.stringify(d)}]);
 assert.equal(t.current().name,'synthetic-local.json');
-for(const section of ['overview','explorer','apps','files','cleanup','dev','performance','compare']){
+for(const section of ['overview','explorer','apps','files','cleanup','dev','performance','compare','history']){
  t.go(section);console.log(section,ids.content.textContent.length,ids.content.find(n=>n.tagName==='h1')[0]?.textContent);assert.ok(ids.content.textContent.length>100)
 }
+ids.railToggle.click();assert.equal(ids.railToggle.attrs['aria-expanded'],'false');ids.railToggle.click();assert.equal(ids.railToggle.attrs['aria-expanded'],'true');
 t.go('explorer');
 for(const child of d.tree.children.slice(0,10)){t.chooseNode(child.path);const items=t.childItems(child);for(const k of ['allocated_bytes','logical_bytes'])assert.equal(items.reduce((s,x)=>s+x[k],0),child[k]);}
 t.setExplorerView('hierarchy');t.setExplorerView('categories');t.setExplorerView('treemap');
 const rects=t.squarify(t.childItems(d.tree),1000,440,'allocated_bytes');assert.ok(rects.every(x=>x.w>0&&x.h>0&&x.x>=0&&x.y>=0));assert.ok(Math.abs(rects.reduce((s,x)=>s+x.w*x.h,0)-440000)<1);
-const second=JSON.parse(JSON.stringify(d));second.timestamp_utc='2027-01-01T00:00:00Z';second.performance.scan_seconds+=5;
-await t.loadFiles([{name:'synthetic-comparison.json',size:size,text:async()=>JSON.stringify(second)}]);t.go('compare');assert.ok(ids.content.textContent.includes('Performance comparison'));console.log('Compare pair OK'); 
+const second=JSON.parse(JSON.stringify(d));second.timestamp_utc=new Date(Date.parse(d.timestamp_utc)+86400000).toISOString();second.performance.scan_seconds+=5;second.apfs.container_free_bytes+=8e9;
+await t.loadFiles([{name:'synthetic-comparison.json',size:size,text:async()=>JSON.stringify(second)}]);t.go('compare');assert.ok(ids.content.textContent.includes('Performance comparison'));assert.equal(t.freeDelta(second,d),8e9);assert.ok(ids.content.textContent.includes('8 GB'));assert.equal(t.priorScan(),0);console.log('Compare pair OK');
+t.go('overview');assert.ok(ids.content.textContent.includes('8 GB'));t.go('history');assert.ok(ids.content.textContent.includes('8 GB'));assert.equal(stores.get('reports').size,2);
+// Simulate reopening the HTML with the same persistent browser store.
+boot();await t.historyReady;assert.equal(t.chronological().length,2);assert.equal(t.current().name,'synthetic-comparison.json');assert.equal(t.priorScan()>=0,true);
+await t.loadFiles([{name:'copied.json',size:size,text:async()=>JSON.stringify(second)}]);assert.equal(stores.get('reports').size,2);assert.equal(t.chronological().length,2);
+let rows=t.diffRows([{category:'only-new',allocated_bytes:3}],[{category:'only-old',allocated_bytes:7}],'category',true);assert.equal(rows[0].delta,-7);assert.equal(rows[1].delta,3);assert.equal(t.diffRows([],[{path:'file',allocated_bytes:4}],'path')[0].delta,null);
+ 
 assert.throws(()=>t.validate({schema_version:1}),/Unsupported/);
 second.scope.profile='cleanup';
-second.timestamp_utc='2027-01-02T00:00:00Z';
+second.timestamp_utc=new Date(Date.parse(d.timestamp_utc)+172800000).toISOString();
 await t.loadFiles([{name:'different-scope.json',size:size,text:async()=>JSON.stringify(second)}]);t.go('compare');
 assert.ok(ids.content.textContent.includes('not directly comparable'));
-console.log('all checks passed');
+// Test archive import deduplication, pause/resume, remove, clear.
+const archive={format:"storage-atlas-history",version:1,reports:[{name:"old.json",data:d}]};
+await t.loadFiles([{name:"archive.json",size:JSON.stringify(archive).length,text:async()=>JSON.stringify(archive)}]);assert.equal(t.chronological().length,3);
+await t.toggleRemember();assert.ok(t.historyStatus().includes('paused'));assert.equal(stores.get('settings').get('remember'),false);
+await t.forgetReport(2);assert.equal(stores.get('reports').size,2);
+await t.toggleRemember();assert.ok(t.historyStatus().includes('on'));assert.equal(stores.get('settings').get('remember'),true);
+await t.clearHistory();assert.equal(stores.get('reports').size,0);assert.equal(t.chronological().length,0);
+// A browser that denies IndexedDB must still permit imports for this session.
+boot(null);await t.historyReady;assert.ok(t.historyStatus().includes('Session only'));await t.loadFiles([{name:'fallback.json',size:size,text:async()=>JSON.stringify(d)}]);assert.equal(t.current().name,'fallback.json');assert.equal(stores.get('reports').size,0);
+console.log('All logic, history, archive and comparison checks passed');
 }finally{fs.rmSync(tmp,{recursive:true,force:true})}
 }
 main().catch(e=>{console.error(e);process.exit(1)})
