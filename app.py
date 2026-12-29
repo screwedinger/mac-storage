@@ -197,6 +197,9 @@ class PowerCache:
 
 
 def make_server(store, port=0, allow_trash=False, live_volume=None):
+    # Freeze UI and backend together for this process. Pulling a new version must not
+    # mix a freshly edited HTML file with an older running API.
+    html = SOURCE.read_text(encoding="utf-8").replace("connect-src 'none'", "connect-src 'self'").encode()
     token = secrets.token_urlsafe(24)
     prefix = "/" + token + "/"
     power_cache = PowerCache()
@@ -229,10 +232,9 @@ def make_server(store, port=0, allow_trash=False, live_volume=None):
             path=url.path
             try:
                 if path in ("", "viewer.html"):
-                    html = SOURCE.read_text(encoding="utf-8").replace("connect-src 'none'", "connect-src 'self'")
-                    return self.reply(200, html.encode(), "text/html; charset=utf-8")
+                    return self.reply(200, html, "text/html; charset=utf-8")
                 if path == "api/capabilities":
-                    return self.reply(200,{"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore),"snapshot":can_snapshot})
+                    return self.reply(200,{"api_version":8,"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore),"snapshot":can_snapshot})
                 if path == "api/live" and isinstance(store,FolderStore):
                     params=parse_qs(url.query)
                     return self.reply(200,live.get(params.get("watch",[None])[-1],params.get("reset",["0"])[-1]=="1",params.get("refresh",["0"])[-1]=="1"))
