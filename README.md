@@ -19,7 +19,23 @@ sudo /usr/bin/python3 ~/Developer/mac-storage/audit.py --json "$HOME/Desktop/sto
 
 Review new source before running with administrator privileges. Use `sudo` only for the scan, not Git, to avoid granting the Git operation root privileges or creating root-owned repository files. The scanner refuses to overwrite an existing JSON report. Progress is printed to stderr; `--json -` outputs JSON only to stdout. If `/usr/bin/python3` is unavailable, use the absolute path of an existing Python 3.8+ interpreter.
 
-## V6 — snapshot-first workflow (recommended)
+## V7 — double-click launcher, live view and manual history
+
+One-time setup in your existing clone, as your normal user:
+
+```bash
+cd ~/Developer/mac-storage && git pull --ff-only && python3 install_launcher.py --allow-trash
+```
+
+Double-click **Storage Atlas Cleanup.command** on your Desktop to open the local dashboard. It runs the same Python backend in Terminal without typing anything; close that Terminal or press Ctrl+C to stop. Installation without `--allow-trash` creates **Storage Atlas.command**, with Trash disabled. The installer never replaces an existing launcher; the shortcut uses your current clone and no automatic git pulls. The backend remains non-root. Keep one launcher session open.
+
+**Live** reads usable filesystem space (statvfs), battery state and power every five seconds while the Live page is visible. The Ollama model store is inspected for metadata at most every ten seconds, without reading model weights or walking the entire disk. It reports actual allocated/logical file bytes, manifest names, and changes since a session-only baseline. Shared blobs, Trash, APFS snapshots and background activity can cause different changes in usable disk space and model-store allocation. Other category/file rankings remain saved snapshot data. The default model location is ~/.ollama/models; OLLAMA_MODELS is respected when inherited by the launcher environment. Inaccessible, cross-device/symlink entries and capped results are not silently treated as complete model data.
+
+**Save snapshot** opens a Terminal window and runs the existing full sudo scan, requiring your own password entry when macOS requests it (the dashboard never sees the password). Confirm the button and any Terminal Automation permission. New JSON + SQLite files are saved to the existing private Desktop report folder, then loaded automatically upon successful job completion. No timer or background daemon creates snapshots. If the Terminal is cancelled or killed before the exit marker, restart the dashboard to clear the pending state; existing reports remain untouched. For alternative report directories the button is unavailable; use your existing manual command.
+
+**History** provides weekly/monthly summaries over the lightweight measurements from all saved reports on disk (full details still obey the viewer memory cap). It compares the end of each recorded period with the previous recorded period end, displaying actual observed dates, cycle-count difference, 30-day equivalent cycle rate, free-space and allocation changes, and last observed health. The first period compares its own earliest/latest samples. Missing intervals are not filled with invented readings, and a single initial snapshot yields no change. Matching scope and APFS capacity are used as a comparability check, assuming this is the same Mac.
+
+## V6 — snapshot-first workflow (historical baseline)
 
 In the existing clone, **as your normal user**:
 
@@ -196,7 +212,7 @@ Performance includes scan time, total time up through report aggregation, CPU us
 ## Tests
 
 ```bash
-python3 -m unittest -v test_audit_v2.py test_v5.py test_v6.py test_cleanup_actions.py
+python3 -m unittest -v test_audit_v2.py test_v5.py test_v6.py test_cleanup_actions.py test_v7.py
 # After building native reader:
 python3 -m unittest -v test_native.py
 ```

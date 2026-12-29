@@ -14,7 +14,7 @@ import threading
 import time
 import webbrowser
 import power
-import file_index, reports, subprocess, sqlite3, cleanup_actions
+import file_index, reports, subprocess, sqlite3, cleanup_actions, live_state, snapshot_job
 from urllib.parse import urlsplit, parse_qs
 
 MAX_REPORT = 50 * 1024**2
@@ -147,7 +147,7 @@ class FolderStore:
                     st=p.stat(); stamp=(st.st_ino,st.st_size,st.st_mtime_ns)
                     if p not in self.cache or self.cache[p][0]!=stamp:
                         raw=read_regular(p);d=validate(raw);key=reports.fingerprint(d)
-                        self.cache[p]=(stamp,key,{"id":key,"name":p.name,"bytes":len(raw),"timestamp_utc":d["timestamp_utc"]})
+                        self.cache[p]=(stamp,key,{"id":key,"name":p.name,"bytes":len(raw),"timestamp_utc":d["timestamp_utc"],"measurement":snapshot_job.measurement(d)})
                     _,key,item=self.cache[p];self.index[key]=item;self.paths[key]=p
                 except (OSError,ValueError,UnicodeError): continue
             return sorted(self.index.values(),key=lambda x:x["timestamp_utc"],reverse=True)
@@ -198,6 +198,9 @@ def make_server(store, port=0, allow_trash=False):
     token = secrets.token_urlsafe(24)
     prefix = "/" + token + "/"
     power_cache = PowerCache()
+    live = live_state.LiveState(Path.home(),power_cache)
+    job = snapshot_job.SnapshotJob(store.directory)
+    can_snapshot = isinstance(store,FolderStore) and os.uname().sysname=="Darwin" and os.geteuid()!=0 and Path(store.directory).resolve()==reports.folder().resolve()
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -226,7 +229,11 @@ def make_server(store, port=0, allow_trash=False):
                     html = SOURCE.read_text(encoding="utf-8").replace("connect-src 'none'", "connect-src 'self'")
                     return self.reply(200, html.encode(), "text/html; charset=utf-8")
                 if path == "api/capabilities":
-                    return self.reply(200,{"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore)})
+                    return self.reply(200,{"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore),"snapshot":can_snapshot})
+                if path == "api/live" and isinstance(store,FolderStore):
+                    return self.reply(200,live.get())
+                if path == "api/snapshot-status" and can_snapshot:
+                    return self.reply(200,job.status())
                 if path == "api/reports":
                     return self.reply(200, {"reports": store.refresh()})
                 if path.startswith("api/report/"):
@@ -242,7 +249,7 @@ def make_server(store, port=0, allow_trash=False):
                 return self.reply(404, {"error": "Unavailable"})
         def do_POST(self):
             origin = "http://127.0.0.1:" + str(self.server.server_port)
-            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/") or self.path.startswith(prefix+"api/trash/") or self.path.startswith(prefix+"api/duplicates/")) or self.headers.get("Origin") != origin:
+            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/") or self.path.startswith(prefix+"api/trash/") or self.path.startswith(prefix+"api/duplicates/") or self.path==prefix+"api/snapshot") or self.headers.get("Origin") != origin:
                 return self.reply(403, {"error": "Forbidden"})
             try:
                 n = int(self.headers.get("Content-Length", "-1"))
@@ -252,6 +259,10 @@ def make_server(store, port=0, allow_trash=False):
                 raw = self.rfile.read(n)
                 if len(raw) != n:
                     raise ValueError("Incomplete body")
+                if self.path==prefix+"api/snapshot":
+                    if not can_snapshot:return self.reply(403,{"error":"Full snapshot launch unavailable"})
+                    if json.loads(raw).get("confirm")!="SAVE SNAPSHOT":raise ValueError("Confirmation required")
+                    return self.reply(200,job.start())
                 if self.path.startswith(prefix+"api/duplicates/"):
                     if not isinstance(store,FolderStore): raise ValueError("No snapshot index")
                     body=json.loads(raw)
@@ -308,7 +319,7 @@ def main():
         p.error(str(exc))
     url = "http://127.0.0.1:" + str(server.server_port) + prefix
     print("Private local dashboard:", url, flush=True)
-    print("Snapshot folder:", store.directory, "\nNo background monitoring. Stop with Ctrl+C when finished.", flush=True)
+    print("Snapshot folder:", store.directory, "\nLive reads only while viewing Live. Snapshots are manual. Stop with Ctrl+C when finished.", flush=True)
     if not args.no_open:
         webbrowser.open(url)
     try:
