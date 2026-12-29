@@ -183,7 +183,7 @@ def detail_group(p):
         return "Developer locations"
     return None
 
-VERSION = "7.0.0"
+VERSION = "7.1.0"
 DEFAULT_ROOT = "/System/Volumes/Data"
 SCHEMA_VERSION = 2
 CACHE_NAMES = {"cache", "caches", "code cache", "gpucache", "shadercache",

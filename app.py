@@ -231,7 +231,8 @@ def make_server(store, port=0, allow_trash=False):
                 if path == "api/capabilities":
                     return self.reply(200,{"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore),"snapshot":can_snapshot})
                 if path == "api/live" and isinstance(store,FolderStore):
-                    return self.reply(200,live.get())
+                    params=parse_qs(url.query)
+                    return self.reply(200,live.get(params.get("watch",[None])[-1],params.get("reset",["0"])[-1]=="1"))
                 if path == "api/snapshot-status" and can_snapshot:
                     return self.reply(200,job.status())
                 if path == "api/reports":

@@ -34,7 +34,7 @@ const size=JSON.stringify(d).length;
 assert.ok(Object.values(t.validate(d).checks).every(Boolean),JSON.stringify(t.validate(d).checks));
 await t.loadFiles([{name:'synthetic-local.json',size:size,text:async()=>JSON.stringify(d)}]);
 assert.equal(t.current().name,'synthetic-local.json');
-for(const section of ['overview','explorer','apps','files','cleanup','dev','performance','compare','history','insights','powerView','fileBrowser']){
+for(const section of ['overview','explorer','apps','files','cleanup','performance','compare','history','insights','powerView','fileBrowser']){
  t.go(section);console.log(section,ids.content.textContent.length,ids.content.find(n=>n.tagName==='h1')[0]?.textContent);assert.ok(ids.content.textContent.length>100)
 }
 ids.railToggle.click();assert.equal(ids.railToggle.attrs['aria-expanded'],'false');ids.railToggle.click();assert.equal(ids.railToggle.attrs['aria-expanded'],'true');
@@ -48,7 +48,7 @@ const sampleA={...t.reportMeasurement(d),timestamp_utc:"2026-11-15T12:00:00Z",cy
 const sampleB={...sampleA,timestamp_utc:"2026-12-15T12:00:00Z",cycles:115,free:30e9};
 const period=t.periodRows([sampleA,sampleB],"month",sampleB);assert.equal(period[0].cycleDelta,15);assert.equal(period[0].rate,15);assert.equal(period[0].free,10e9);assert.equal(period[1].cycleDelta,null);
 
-t.go('overview');assert.ok(ids.content.textContent.includes('8 GB'));t.go('history');assert.ok(ids.content.textContent.includes('8 GB'));assert.equal(stores.get('reports').size,2);
+t.go('overview');assert.ok(ids.content.textContent.includes('8 GB'));assert.ok(ids.content.textContent.includes('Your files & media'));assert.ok(ids.content.textContent.includes('AI storage'));t.go('history');assert.ok(ids.content.textContent.includes('8 GB'));assert.equal(stores.get('reports').size,2);
 // Simulate reopening the HTML with the same persistent browser store.
 boot();await t.historyReady;assert.equal(t.chronological().length,2);assert.equal(t.current().name,'synthetic-comparison.json');assert.equal(t.priorScan()>=0,true);
 await t.loadFiles([{name:'copied.json',size:size,text:async()=>JSON.stringify(second)}]);assert.equal(stores.get('reports').size,2);assert.equal(t.chronological().length,2);
@@ -70,13 +70,13 @@ await t.clearHistory();assert.equal(stores.get('reports').size,0);assert.equal(t
 boot(null);await t.historyReady;assert.ok(t.historyStatus().includes('Session only'));await t.loadFiles([{name:'fallback.json',size:size,text:async()=>JSON.stringify(d)}]);assert.equal(t.current().name,'fallback.json');assert.equal(stores.get('reports').size,0);
 // Local-server mode: automatically restore a report and refresh a newly discovered one.
 d.file_index={entries:1};const remote=[{id:"a",name:"first.json",bytes:size,timestamp_utc:d.timestamp_utc}],items={a:d};
-const fakeFetch=async path=>({ok:true,json:async()=>path==="api/reports"?{reports:remote}:path==="api/power"?d.power:path==="api/live"?{volume:{available_bytes:20e9,total_bytes:250e9},ollama:{path:"/test/models",available:true,allocated_bytes:2e9,logical_bytes:2e9,files:2,models:["registry/model:latest"],errors:0,truncated:false},power:d.power,timestamp_utc:d.timestamp_utc}:path.startsWith("api/files/")?{count:1,allocated:8192,logical:8192,rows:[{id:1,path:"/test/sample.mp4",extension:"mp4",kind:"Video",allocated:8192,logical:8192,mtime:1000000,category:"Movies"}]}:items[path.split("/").at(-1)]});
+const fakeFetch=async path=>({ok:true,json:async()=>path==="api/reports"?{reports:remote}:path==="api/power"?d.power:path==="api/live"?{volume:{available_bytes:20e9,total_bytes:250e9},watch:null,power:d.power,timestamp_utc:d.timestamp_utc}:path.startsWith("api/files/")?{count:1,allocated:8192,logical:8192,rows:[{id:1,path:"/test/sample.mp4",extension:"mp4",kind:"Video",allocated:8192,logical:8192,mtime:1000000,category:"Movies"}]}:items[path.split("/").at(-1)]});
 boot(null,{location:{protocol:"http:",hostname:"127.0.0.1",pathname:"/abcdefghijklmnopqrstuvwxyz/"},fetch:fakeFetch});await t.historyReady;
 assert.equal(t.current().name,"first.json");assert.ok(t.historyStatus().includes("Local report folder"));
 const newer=JSON.parse(JSON.stringify(d));newer.timestamp_utc=new Date(Date.parse(d.timestamp_utc)+86400000).toISOString();items.b=newer;remote.unshift({id:"b",name:"newer.json",bytes:size,timestamp_utc:newer.timestamp_utc});
 await t.syncLocalReports();assert.equal(t.current().name,"newer.json");assert.equal(t.chronological().length,2);t.go("fileBrowser");await new Promise(setImmediate);assert.ok(ids.content.textContent.includes("sample.mp4"),ids.content.textContent);
 t.go("powerView");await t.refreshPower();await new Promise(setImmediate);assert.ok(ids.content.textContent.includes("Cycle count"),ids.content.textContent);
-t.go("live");await new Promise(setImmediate);assert.ok(ids.content.textContent.includes("Ollama model store"),ids.content.textContent);assert.ok(ids.content.textContent.includes("registry/model:latest"));
+t.go("live");await new Promise(setImmediate);assert.ok(ids.content.textContent.includes("Live changes"),ids.content.textContent);assert.ok(ids.content.textContent.includes("No folder selected"));assert.ok(!ids.content.textContent.includes("Ollama model store"));
 console.log('All logic, history, archive and local discovery checks passed');
 }finally{fs.rmSync(tmp,{recursive:true,force:true})}
 }
