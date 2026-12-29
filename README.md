@@ -45,6 +45,14 @@ Finder reveal, Open and the optional previously enabled Trash workflow are uncha
 
 **History** provides weekly/monthly summaries over the lightweight measurements from all saved reports on disk (full details still obey the viewer memory cap). It compares the end of each recorded period with the previous recorded period end, displaying actual observed dates, cycle-count difference, 30-day equivalent cycle rate, free-space and allocation changes, and last observed health. The first period compares its own earliest/latest samples. Missing intervals are not filled with invented readings, and a single initial snapshot yields no change. Matching scope and APFS capacity are used as a comparability check, assuming this is the same Mac.
 
+## V10 — interface and live overview
+
+The dashboard has been reorganized around one storage summary and a history chart. The current available and used/unavailable space is refreshed from the existing lightweight filesystem endpoint while Overview is visible (without starting a new file scan). The selected inventory date remains visible and all per-file/category/app details still use that saved inventory. If live readings are stale or unavailable, the overview explicitly falls back to the saved measurement. Usable filesystem capacity is distinct from APFS container accounting.
+
+The overview history control switches among comparable saved APFS snapshots, selective SSD checkpoints, and recorded usable-space observations for the last 24 hours. The sources are not silently combined because their measurement bases can differ. Larger lists, file age/size filters, sorting via table headers, Finder actions, duplicate workflows, the snapshot selector and the existing read-only scanner remain available. Advanced file filters are collapsed by default; file tables have sticky sortable headers and clear sort indicators. Navigation, compact header, light/dark palettes, spacing, and visualization styling have been refreshed.
+
+No server API, scanner, schema, report format, or launcher changes are required. Pull the update and restart your existing launcher to load the new viewer. Existing automated tests plus viewer logic tests cover the new overview, history source switch, file sorting, theme controls, and lack of automatic metadata traversal; real macOS/browser rendering should be reviewed locally.
+
 ## V9 — selective checkpoints and continuous lightweight recording
 
 Use the existing launcher after pulling the update. No reinstallation or new commands are required.
