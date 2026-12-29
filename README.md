@@ -1,6 +1,6 @@
 # mac-storage-audit
 
-A read-only, offline macOS disk-usage scanner. V1 is retained unchanged in Git history as a performance baseline; the active scanner is always `audit.py`. V2 adds structured reporting and live diagnostics. V3, **Storage Atlas**, adds a standalone interactive viewer. V4 adds an experimental C-backed metadata reader and an interleaved benchmark; Python remains the default. No third-party Python packages are required, and no deletion or network access is performed.
+A read-only, offline macOS disk-usage scanner. V1 is retained unchanged in Git history as a performance baseline; the active scanner is always `audit.py`. V2 adds structured reporting and live diagnostics. V3, **Storage Atlas**, adds a standalone interactive viewer. V4 adds an experimental C-backed metadata reader and an interleaved benchmark; Python remains the default. V5 adds single-pass file insights, battery diagnostics, permanent local report history and automatic report discovery. No third-party Python packages or cloud services are required. Scanned files are never modified or deleted.
 
 ## Run on macOS
 
@@ -18,6 +18,32 @@ sudo /usr/bin/python3 ~/Developer/mac-storage/audit.py --json "$HOME/Desktop/sto
 ```
 
 Review new source before running with administrator privileges. Use `sudo` only for the scan, not Git, to avoid granting the Git operation root privileges or creating root-owned repository files. The scanner refuses to overwrite an existing JSON report. Progress is printed to stderr; `--json -` outputs JSON only to stdout. If `/usr/bin/python3` is unavailable, use the absolute path of an existing Python 3.8+ interpreter.
+
+## V5 — everyday workflow
+
+In your existing clone, pull and launch the dashboard as your normal user:
+
+```bash
+cd ~/Developer/mac-storage && git pull --ff-only && python3 app.py
+```
+
+Keep that Terminal window running. It opens a browser on an authenticated random-token loopback URL; no remote connections are accepted. In a second Terminal window, make a scan:
+
+```bash
+sudo /usr/bin/python3 ~/Developer/mac-storage/audit.py --model-details --json "$HOME/Desktop/storage-$(date +%Y%m%d-%H%M%S).json"
+```
+
+The dashboard discovers completed Desktop reports named `storage-YYYYMMDD-HHMMSS.json` every five seconds while the page is visible. It copies and deduplicates them in `~/Library/Application Support/Storage Atlas/reports/` (private directory; no original reports are changed). Older matching reports are picked up on startup; manually import other filenames. Use `python3 app.py --no-desktop` to disable Desktop discovery. If access to Desktop is denied, grant the normal Terminal process permission or import manually. The permanent store does not depend on browser storage. The latest 30 reports / 100 MiB are displayed; all saved files remain on disk. Stop the server with Ctrl+C, and relaunch it to restore history. No background daemon is installed. Do not run the viewer or Git with sudo.
+
+The standalone `open viewer.html` workflow remains supported with manual imports and browser IndexedDB history. Reports previously saved only in the standalone viewer can be exported as an archive and imported into V5.
+
+### New data
+
+- **File insights:** one additional aggregation during the Python metadata pass, no extra traversal or content reads. File types and case-insensitive extensions, counts, allocated and logical bytes; modification-age buckets (0–30, 30–90, 90–365, 365+ days, future/unknown); type-by-age distribution; personal-category subset and 30 largest older personal files. Unique regular files only, hard links counted once. File types are inferred, not verified by content. Age is modification time, not last access. Up to 2,048 distinct extensions per scope; excess is grouped. Share mode pools unknown extensions and anonymizes paths. Legacy native engine lacks modification timestamps, so use Python for complete age results.
+- **Power view:** read-only battery percent, cycle count, system-reported maximum capacity and condition, charging and external-power status, raw capacity estimates, adapter rating, voltage, system load/input, signed battery power and adapter loss. Snapshot stored in each new scan; local viewer can sample live approximately every five seconds when Power view is visible and cache system health for 60 seconds. Live traces are session-only; battery history comes from scan snapshots. Unsupported fields are unavailable. Undocumented ioreg telemetry can be stale or missing; it is not a calibrated wattmeter or a direct USB-C power measurement.
+- **History:** free-space, scanned allocation, category, app and retained-folder trends across comparable requested scopes. Missing ranked groups are not assumed to be zero. The old schema-2 reports are compatible; new file and battery fields require a V5 scan.
+
+For a before/after cleanup experiment, run V5 twice using exactly the same profile and permissions, around a manual cleanup. Compare **net APFS free space** with category and file allocation changes; snapshots, clones and background writes can make these differ.
 
 ## V4 — native metadata prototype
 
@@ -122,7 +148,7 @@ Performance includes scan time, total time up through report aggregation, CPU us
 ## Tests
 
 ```bash
-python3 -m unittest -v test_audit_v2.py
+python3 -m unittest -v test_audit_v2.py test_v5.py
 # After building native reader:
 python3 -m unittest -v test_native.py
 ```
@@ -142,4 +168,5 @@ This runs all view-rendering paths using a minimal DOM stand-in and a synthetic 
 1. V1 baseline and V2 scanner (completed).
 2. V3.1 standalone viewer, scan comparisons and local history (implemented; browser visual/persistence QA on macOS pending).
 3. V4: C-backed batched metadata and benchmark (implemented; macOS parity/performance pending).
-4. Evaluate APFS-specific bulk metadata after on-device baselines. Keep the JSON contract stable.
+4. V5: Python file analytics, battery diagnostics, local dashboard and permanent reports (implemented; macOS battery and real-browser validation pending).
+5. Evaluate future additions using actual on-device reports. Keep the JSON contract stable.

@@ -12,12 +12,12 @@ class Node{
 }
 const ids={}; const document={getElementById:k=>ids[k]??=new Node(),documentElement:new Node('html'),createElement:t=>new Node(t),createElementNS:(_,t)=>new Node(t),createTextNode:t=>Object.assign(new Node('#text'),{_text:String(t)}),addEventListener:()=>{},querySelector:()=>null,activeElement:null};
 const html=fs.readFileSync(path.join(__dirname,'viewer.html'),'utf8');let js=html.match(/<script>([\s\S]*?)<\/script>/)[1];
-js=js.replace('const historyReady=restoreHistory();', 'const historyReady=restoreHistory();globalThis.t={loadFiles,go,validate,childItems,chooseNode,setExplorerView,switchReport,current,data,squarify,details,close,historyReady,priorScan,freeDelta,diffRows,forgetReport,clearHistory,toggleRemember,scanKey,chronological,historyStatus,restoreHistory,apfsComparable};');
+js=js.replace('const historyReady=restoreHistory();', 'const historyReady=restoreHistory();globalThis.t={loadFiles,go,validate,childItems,chooseNode,setExplorerView,switchReport,current,data,squarify,details,close,historyReady,syncLocalReports,refreshPower,priorScan,freeDelta,diffRows,forgetReport,clearHistory,toggleRemember,scanKey,chronological,historyStatus,restoreHistory,apfsComparable};');
 // Minimal IndexedDB stand-in verifies transaction sequencing, not browser storage behavior.
 const stores=new Map([["reports",new Map()],["settings",new Map()]]);
 const db={objectStoreNames:{contains:n=>stores.has(n)},transaction(name,mode){const tx={objectStore(){const m=stores.get(name);function op(fn){const req={};queueMicrotask(()=>{try{req.result=fn();tx.oncomplete?.()}catch(e){tx.error=e;tx.onerror?.()}});return req}return {get:k=>op(()=>m.get(k)),getAll:()=>op(()=>[...m.values()]),put:(v,k)=>op(()=>{m.set(k??v.key,structuredClone(v));return k??v.key}),delete:k=>op(()=>m.delete(k)),clear:()=>op(()=>m.clear())}}};return tx}};
 const indexedDB={open(){const r={};queueMicrotask(()=>{r.result=db;r.onsuccess?.()});return r}};
-function boot(storage=indexedDB){vm.runInNewContext(js,{document,Node,indexedDB:storage,TextEncoder,window:{scrollTo(){}},console,clearTimeout(){},setTimeout(){return 1},confirm:()=>true,navigator:{clipboard:{writeText(){}}},globalThis:globalThis})}boot();
+function boot(storage=indexedDB,extra={}){vm.runInNewContext(js,{document,Node,indexedDB:storage,TextEncoder,window:{scrollTo(){}},console,clearTimeout(){},setTimeout(){return 1},setInterval(){return 1},confirm:()=>true,navigator:{clipboard:{writeText(){}}},globalThis:globalThis,...extra})}boot();
 async function main(){
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'storage-test-'));
 try{
@@ -29,11 +29,12 @@ fs.writeFileSync(path.join(fixture,'Users','synthetic','Library','Caches','demo'
 const d=process.env.REPORT_FILE?JSON.parse(fs.readFileSync(process.env.REPORT_FILE,'utf8')):JSON.parse(cp.execFileSync(process.env.PYTHON||'python3',[path.join(__dirname,'audit.py'),'--root',fixture,'--tree-min-mib','0','--progress','0','--json','-'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
 // Make deterministic timestamps and APFS quantities for comparison.
 if(!process.env.REPORT_FILE){d.timestamp_utc='2026-12-29T00:00:00Z';d.apfs.container_capacity_bytes=250e9;d.apfs.container_free_bytes=20e9;}
+d.power={available:true,timestamp_utc:d.timestamp_utc,charge_percent:80,cycle_count:72,maximum_capacity_percent:94,system_load_watts:4.5,external_power:true,charging:false};
 const size=JSON.stringify(d).length;
 assert.ok(Object.values(t.validate(d).checks).every(Boolean),JSON.stringify(t.validate(d).checks));
 await t.loadFiles([{name:'synthetic-local.json',size:size,text:async()=>JSON.stringify(d)}]);
 assert.equal(t.current().name,'synthetic-local.json');
-for(const section of ['overview','explorer','apps','files','cleanup','dev','performance','compare','history']){
+for(const section of ['overview','explorer','apps','files','cleanup','dev','performance','compare','history','insights','powerView']){
  t.go(section);console.log(section,ids.content.textContent.length,ids.content.find(n=>n.tagName==='h1')[0]?.textContent);assert.ok(ids.content.textContent.length>100)
 }
 ids.railToggle.click();assert.equal(ids.railToggle.attrs['aria-expanded'],'false');ids.railToggle.click();assert.equal(ids.railToggle.attrs['aria-expanded'],'true');
@@ -63,7 +64,15 @@ await t.toggleRemember();assert.ok(t.historyStatus().includes('on'));assert.equa
 await t.clearHistory();assert.equal(stores.get('reports').size,0);assert.equal(t.chronological().length,0);
 // A browser that denies IndexedDB must still permit imports for this session.
 boot(null);await t.historyReady;assert.ok(t.historyStatus().includes('Session only'));await t.loadFiles([{name:'fallback.json',size:size,text:async()=>JSON.stringify(d)}]);assert.equal(t.current().name,'fallback.json');assert.equal(stores.get('reports').size,0);
-console.log('All logic, history, archive and comparison checks passed');
+// Local-server mode: automatically restore a report and refresh a newly discovered one.
+const remote=[{id:"a",name:"first.json",bytes:size,timestamp_utc:d.timestamp_utc}],items={a:d};
+const fakeFetch=async path=>({ok:true,json:async()=>path==="api/reports"?{reports:remote}:path==="api/power"?d.power:items[path.split("/").at(-1)]});
+boot(null,{location:{protocol:"http:",hostname:"127.0.0.1",pathname:"/abcdefghijklmnopqrstuvwxyz/"},fetch:fakeFetch});await t.historyReady;
+assert.equal(t.current().name,"first.json");assert.ok(t.historyStatus().includes("Permanent"));
+const newer=JSON.parse(JSON.stringify(d));newer.timestamp_utc=new Date(Date.parse(d.timestamp_utc)+86400000).toISOString();items.b=newer;remote.unshift({id:"b",name:"newer.json",bytes:size,timestamp_utc:newer.timestamp_utc});
+await t.syncLocalReports();assert.equal(t.current().name,"newer.json");assert.equal(t.chronological().length,2);
+t.go("powerView");await t.refreshPower();await new Promise(setImmediate);assert.ok(ids.content.textContent.includes("Cycle count"),ids.content.textContent);
+console.log('All logic, history, archive and local discovery checks passed');
 }finally{fs.rmSync(tmp,{recursive:true,force:true})}
 }
 main().catch(e=>{console.error(e);process.exit(1)})

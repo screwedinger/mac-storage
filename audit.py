@@ -23,6 +23,8 @@ import datetime
 from xml.parsers.expat import ExpatError
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from file_analytics import FileAnalytics
+import power
 
 GIB = 1024 ** 3
 SYSTEM_ROOTS = {"private", "System", "usr", "bin", "sbin", "cores", "etc", "var"}
@@ -179,7 +181,7 @@ def detail_group(p):
         return "Developer locations"
     return None
 
-VERSION = "4.0.0"
+VERSION = "5.0.0"
 DEFAULT_ROOT = "/System/Volumes/Data"
 SCHEMA_VERSION = 2
 CACHE_NAMES = {"cache", "caches", "code cache", "gpucache", "shadercache",
@@ -535,6 +537,7 @@ class Audit:
             from native_scan import NativeBackend
             self.native = NativeBackend()
         self.native_eager = self.native is not None and profile == "full"
+        self.file_analytics = FileAnalytics(Top, share)
         self.monitor = Monitor(self, progress, slow)
 
     def path_value(self, path):
@@ -686,6 +689,7 @@ class Audit:
                 else:
                     if stat.S_ISREG(kind):
                         self.regular += 1
+                        self.file_analytics.observe(entry.name, entry.path, category, st, sz)
                         self.files.add(entry.path, sz)
                         self.logical_files.add(entry.path, sz)
                         if len(parts) >= 6 and parts[2] == ".ollama":
@@ -959,6 +963,7 @@ def make_report(audit, allocation):
             "errors":{"counts":dict(sorted(audit.errors.items())),
                       "examples":[{"path":audit.path_value(p),"error":k} for p,k in audit.examples],
                       "examples_by_type":dict(sorted(audit.error_examples_by_type.items()))},
+            "file_analytics":audit.file_analytics.export(audit.path_value),
             "performance":audit.monitor.export(), "notes":NOTES}
 
 def compare_reports(current, previous):
@@ -1049,7 +1054,7 @@ def parse_args():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version",action="version",version=VERSION)
     parser.add_argument("--engine",choices=["python","native"],default="python",
-                        help="metadata reader; native requires explicit local build (experimental)")
+                        help="Python recommended; legacy V4 native mode has no file age metadata")
     parser.add_argument("--top",type=int,default=30)
     parser.add_argument("--progress",type=float,default=2.0,help="heartbeat interval seconds (0 to disable)")
     parser.add_argument("--slow",type=float,default=0.5,help="slow operation threshold seconds")
@@ -1117,6 +1122,7 @@ def main():
     print("Filesystem traversal finished; collecting APFS metadata and compiling report.",file=sys.stderr,flush=True)
     allocation=collect_allocation(root,audit)
     report=make_report(audit,allocation)
+    report["power"]=power.collect()
     if prior:
         try: report["comparison"]=compare_reports(report,prior)
         except (ValueError,KeyError,TypeError,ZeroDivisionError):
@@ -1127,6 +1133,16 @@ def main():
     else:
         print_report(audit)
         print_v2(report)
+        print("\n=== FILE TYPE AND AGE (unique regular files) ===")
+        scopes=report["file_analytics"]["scopes"]
+        for group in ("types","ages"):
+            for item in scopes["all"][group][:15]:
+                print(f"{fmt(item['allocated_bytes']):>14}  {item['entries']:>10,}  {item['label']}")
+        b=report["power"]
+        print("\n=== BATTERY ===")
+        for key in ("charge_percent","cycle_count","maximum_capacity_percent","condition","external_power","charging","system_load_watts","battery_power_watts"):
+            value=b.get(key)
+            print(key+": "+("unavailable" if value is None else str(value)))
         if args.json:
             try: write_json_new(args.json,report)
             except (OSError,ValueError) as exc:
