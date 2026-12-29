@@ -22,7 +22,7 @@ main{min-width:0}.topbar{display:flex;align-items:center;justify-content:space-b
 @media(max-width:760px){.shell,.rail-collapsed .shell{--rail:0px;display:block}.sidebar{position:static;height:auto;padding:8px 12px;border-right:0;border-bottom:1px solid var(--border);display:block}.brand{padding:0 3px 8px}.nav{display:flex;overflow:auto;gap:6px}.nav-group{display:flex;gap:1px;flex:none}.nav-group-title,.side-foot{display:none}.nav-group-items,.nav-group-items.group-hidden{display:flex}.nav button.nav-item{width:auto;white-space:nowrap;padding:5px 8px;height:31px}.nav-item svg{width:15px;height:15px}.rail-collapsed .sidebar{display:none}.rail-collapsed .nav-text{display:inline}.topbar{position:sticky;height:44px;min-height:44px;padding:0 10px;gap:6px}.top-right{gap:3px;flex:0}.top-left{gap:5px}.top-left .top-divider,.top-left .report-meta,.load-label{display:none}.top-right #reportSelect{max-width:110px;min-width:65px;font-size:10px}.content{padding:19px 15px 44px}.page-header{align-items:flex-start;flex-direction:column;gap:10px;margin-bottom:17px}h1{font-size:21px}.two,.three,.split,.app-layout,.folder-layout,.overview-main{grid-template-columns:1fr}.grid{gap:20px}.metric-value{font-size:24px}.metric+.metric{padding-left:10px}.folder-tree{max-height:200px}.folder-layout>.card:first-child,.app-layout>.card,.overview-main>.card:nth-child(2){padding-right:0;padding-left:0;border-right:0;border-left:0}.overview-main>.card:nth-child(2){padding-top:14px;border-top:1px solid var(--border)}.treemap{height:320px}.path-sub{max-width:200px}.donut-wrap{grid-template-columns:115px minmax(0,1fr);gap:15px}.drop{padding:30px 18px}.table-wrap table{min-width:490px}.hero-top{grid-template-columns:1fr;gap:12px}.hero-number{font-size:48px;letter-spacing:-2.6px}.change-hero{justify-items:start;text-align:left}.change-pair{justify-content:flex-start}.change-value{font-size:25px}.capacity-strip{height:30px}.hero-legend{gap:7px 12px}.compact-stats{gap:9px 14px}.category-row{grid-template-columns:minmax(100px,1fr) minmax(60px,1fr) 70px}.history-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.history-row .history-actions{flex-direction:row;justify-content:flex-start;align-items:center;grid-column:1/-1}.history-row .history-metric{justify-self:end}.history-row .history-metric:nth-child(3){justify-self:start}.change-strip{flex-direction:column;align-items:flex-start}.delta-row{grid-template-columns:minmax(85px,1fr) minmax(60px,1fr) 75px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .file-workspace{border-top:1px solid var(--line);padding-top:18px}.file-workspace>.toolbar{margin-bottom:18px}.file-workspace>.toolbar input{flex:1;min-width:0}.filter-item input{width:100%}.file-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 16px;margin-bottom:26px}.filter-item{display:flex;flex-direction:column;gap:6px;min-width:0}.filter-item select{width:100%}.file-summary{padding:20px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:12px}.file-pager{display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:14px 0}.file-pager span{margin-right:auto}.file-results td:first-child{max-width:420px}.file-results th{white-space:nowrap}.file-results .button{white-space:nowrap}@media(max-width:850px){.file-filters{grid-template-columns:repeat(2,minmax(0,1fr))}} 
-</style>
+.file-workspace input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}.file-workspace input[type=number]{max-width:130px}.file-workspace .toolbar{flex-wrap:wrap}.file-workspace .file-results .card{margin:8px 0} </style>
 </head>
 <body>
 <div class="shell">
@@ -367,6 +367,43 @@ function fileBrowser(){
  const r=current(),d=r.data;
  content.append(header("File browser","Every indexed regular file in this snapshot."));
  if(!d.file_index||!localMode||!r.localId){content.append(empty("Full file index unavailable",d.file_index?"Launch app.py to query the private SQLite index; standalone HTML supports summary reports only.":"Create a V6 snapshot with --snapshot to collect exact file dates and sizes."));return}
+ const selected=new Map(),moved=new Set(),checks=new Map();let trashEnabled=false,busy=false,duplicatesRunning=false;
+ const selectionStatus=el("span","muted","0 selected"),duplicateArea=el("div","file-results"),actionResult=el("div","small muted");
+ const clear=button("Clear selection",()=>{selected.clear();updateSelection()}),trashBtn=button("Move selected to Trash",moveSelected,"button");
+ trashBtn.disabled=true;
+ const showActions=()=>{selectionStatus.textContent=selected.size+" selected";trashBtn.disabled=busy||!trashEnabled||!selected.size;clear.disabled=busy||!selected.size};
+ function updateSelection(){for(const [id,nodes] of checks){const live=nodes.filter(n=>n.isConnected!==false);if(live.length)checks.set(id,live);else checks.delete(id);for(const n of live){n.checked=selected.has(id);n.disabled=busy||moved.has(id)}}showActions()}
+ function choose(x,checked){if(checked&&!moved.has(x.id)){if(selected.size>=100&&!selected.has(x.id)){toast("Select at most 100 files.");return}selected.set(x.id,x)}else selected.delete(x.id);updateSelection()}
+ function check(x){const n=el("input");n.type="checkbox";n.setAttribute("aria-label","Select "+x.path);n.checked=selected.has(x.id);n.disabled=busy||moved.has(x.id);if(!checks.has(x.id))checks.set(x.id,[]);checks.get(x.id).push(n);n.addEventListener("change",()=>{choose(x,n.checked);n.checked=selected.has(x.id)});return n}
+ function reveal(x){return button("Reveal",async()=>{try{await localRequest("reveal/"+r.localId,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:x.id})});toast("Revealed in Finder.")}catch(e){toast("Cannot reveal: file may have moved, or Finder is unavailable.")}},"button text")}
+ async function moveSelected(){
+  if(!trashEnabled||busy||!selected.size)return;
+  const items=[...selected.values()];
+  if(!confirm("Move these "+items.length+" selected files to macOS Trash? Verify that any duplicate you want to keep is not selected. This does not empty Trash.\n\n"+items.map(x=>x.path).join("\n")))return;
+  busy=true;updateSelection();actionResult.textContent="Requesting Finder Trash…";
+  try{const result=await localRequest("trash/"+r.localId,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:"MOVE TO TRASH",ids:items.map(x=>x.id)})});
+   for(const x of result.results)if(x.ok){moved.add(x.id);selected.delete(x.id)}
+   const success=result.results.filter(x=>x.ok).length;actionResult.replaceChildren(el("p","",success+" moved; "+(result.results.length-success)+" not confirmed. Snapshot totals remain historical."),...result.results.filter(x=>!x.ok).map(x=>el("p","small muted",(items.find(v=>v.id===x.id)?.path||x.id)+": "+x.message)));draw();
+  }catch(e){actionResult.textContent="Trash request failed or was not confirmed. Check Finder before retrying."}
+  finally{busy=false;updateSelection()}
+ }
+ function openFile(x){return button("Open",async()=>{try{await localRequest("reveal/"+r.localId,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:x.id,mode:"open"})});toast("Opened with the default app.")}catch(e){toast("Cannot open: file changed, is protected, or is unavailable.")}},"button text")}
+ function fileActions(x){return append(el("div","toolbar"),openFile(x),reveal(x))}
+ const capHint=el("span","small muted","Trash disabled by default. Launch app.py --allow-trash to enable.");
+ localRequest("capabilities").then(c=>{trashEnabled=!!c?.trash;if(trashEnabled)capHint.textContent="Personal files only · confirmed Finder Trash · no permanent delete.";showActions()}).catch(()=>{});
+ const duplicateMin=el("input");duplicateMin.type="number";duplicateMin.min="0";duplicateMin.step="1";duplicateMin.value="1";duplicateMin.setAttribute("aria-label","Minimum duplicate size in MiB");
+ const duplicateBtn=button("Find duplicates",async()=>{
+  if(duplicatesRunning)return;duplicatesRunning=true;duplicateBtn.disabled=true;duplicateArea.replaceChildren(el("p","muted","Checking equal-size personal files and SHA-256 hashes. This may take time…"));
+  try{const result=await localRequest("duplicates/"+r.localId,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({min_bytes:Math.max(1,Math.round((Number(duplicateMin.value)||0)*1048576))})});
+   duplicateArea.replaceChildren(el("p","",result.groups.length+" verified content groups · "+result.hashed+" fully hashed · "+result.skipped+" changed or unreadable"+(result.truncated?" · Results capped; raise minimum size":"")));
+   for(const g of result.groups){duplicateArea.append(append(el("div","card"),el("h3","","Identical content · "+fmt(g.logical_bytes)+" each · "+g.files.length+" files"),table([{label:"Select"},{label:"File"},{label:"Allocated",num:true},{label:""}],g.files.map(x=>[check(x),pathCell(x.path),fmt(x.allocated),fileActions(x)]))))}
+   if(!result.groups.length)duplicateArea.append(empty("No verified groups","Try a smaller minimum size or rescan."));
+  }catch(e){duplicateArea.replaceChildren(empty("Duplicate scan unavailable","Check the snapshot and file access permissions."))}
+  finally{duplicatesRunning=false;duplicateBtn.disabled=false}
+ });
+ const actions=append(el("div","toolbar"),selectionStatus,clear,trashBtn);
+ const duplicateControls=append(el("div","toolbar"),el("span","small muted","Minimum duplicate size · MiB"),duplicateMin,duplicateBtn);
+ content.append(append(el("div","file-workspace"),actions,capHint,actionResult,duplicateControls,duplicateArea));
  const area=el("div","file-results"),summary=el("div","file-summary"),filters=el("div","file-filters"),query=search(fileFilters.q,v=>{fileFilters.q=v;fileOffset=0;clearTimeout(timer);timer=setTimeout(draw,250)},"Search any path or filename…");let timer;
  const set=(k,v)=>{fileFilters[k]=v;fileOffset=0;draw()};
  const numberFilter=(key,scale=1)=>{const i=el("input");i.type="number";i.min="0";i.step="any";i.placeholder="Any";i.value=fileFilters[key]?Number(fileFilters[key])/scale:"";i.addEventListener("change",()=>set(key,i.value===""?"":String(Math.max(0,Math.round(Number(i.value)*scale)))));return i};
@@ -380,10 +417,12 @@ function fileBrowser(){
   const qs=Object.entries({...fileFilters,offset:fileOffset,limit:100}).filter(([,v])=>v!=="").map(([k,v])=>encodeURIComponent(k)+"="+encodeURIComponent(v)).join("&");
   try{const result=await localRequest("files/"+r.localId+"?"+qs);if(seq!==fileSeq||section!=="fileBrowser"||current()!==r)return;
    summary.replaceChildren(append(el("div"),el("div","hero-number",fmt(result.allocated,1)),el("span","muted",int(result.count)+" matching files · "+fmt(result.logical)+" logical")));
-   const headers=[{label:"File"},{label:"Allocated",num:true},{label:"Logical",num:true},{label:"Modified"},{label:"Type"},{label:""}];
-   const rows=result.rows.map(x=>[pathCell(x.path),fmt(x.allocated),fmt(x.logical),isNum(x.mtime)?new Date(x.mtime*1000).toLocaleDateString():"Unknown",x.extension==="(no extension)"?"No extension":x.extension,button("Reveal",async()=>{try{await localRequest("reveal/"+r.localId,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:x.id})});toast("Revealed in Finder.")}catch(e){toast("Cannot reveal: file may have moved, or Finder is unavailable.")}},"button text")]);
+   const headers=[{label:"Select"},{label:"File"},{label:"Allocated",num:true},{label:"Logical",num:true},{label:"Modified"},{label:"Type"},{label:""}];
+   const rows=result.rows.map(x=>[check(x),pathCell(x.path),fmt(x.allocated),fmt(x.logical),isNum(x.mtime)?new Date(x.mtime*1000).toLocaleDateString():"Unknown",x.extension==="(no extension)"?"No extension":x.extension,moved.has(x.id)?el("span","muted","In Trash"):fileActions(x)]);
+   const selectPage=button("Select page",()=>{for(const x of result.rows){if(selected.size>=100)break;if(!moved.has(x.id))selected.set(x.id,x)}updateSelection()});
+   const deselectPage=button("Deselect page",()=>{for(const x of result.rows)selected.delete(x.id);updateSelection()});
    const prev=button("Previous",()=>{fileOffset=Math.max(0,fileOffset-100);draw()}),next=button("Next",()=>{fileOffset+=100;draw()});prev.disabled=fileOffset===0;next.disabled=fileOffset+100>=result.count;
-   area.replaceChildren(rows.length?table(headers,rows):empty("No matching files","Change filters to broaden this query."),append(el("div","file-pager"),el("span","muted",result.count?(fileOffset+1)+"–"+Math.min(result.count,fileOffset+100)+" of "+int(result.count):"0 results"),prev,next));
+   area.replaceChildren(append(el("div","toolbar"),selectPage,deselectPage),rows.length?table(headers,rows):empty("No matching files","Change filters to broaden this query."),append(el("div","file-pager"),el("span","muted",result.count?(fileOffset+1)+"–"+Math.min(result.count,fileOffset+100)+" of "+int(result.count):"0 results"),prev,next));
   }catch(e){if(seq===fileSeq)area.replaceChildren(empty("Index unavailable","Keep the SQLite sidecar in the reports folder alongside its JSON."))}
  }draw();
 }

@@ -1,6 +1,6 @@
 # mac-storage-audit
 
-A read-only, offline macOS disk-usage scanner. V1 is retained unchanged in Git history as a performance baseline; the active scanner is always `audit.py`. V2 adds structured reporting and live diagnostics. V3, **Storage Atlas**, adds a standalone interactive viewer. V4 adds an experimental C-backed metadata reader and an interleaved benchmark; Python remains the default. V5 adds single-pass file insights, battery diagnostics, permanent local report history and automatic report discovery. No third-party Python packages or cloud services are required. Scanned files are never modified or deleted.
+A read-only, offline macOS disk-usage scanner. V1 is retained unchanged in Git history as a performance baseline; the active scanner is always `audit.py`. V2 adds structured reporting and live diagnostics. V3, **Storage Atlas**, adds a standalone interactive viewer. V4 adds an experimental C-backed metadata reader and an interleaved benchmark; Python remains the default. V5 adds single-pass file insights, battery diagnostics, permanent local report history and automatic report discovery. No third-party Python packages or cloud services are required. The scanner never modifies or deletes scanned files. The optional V6.1 dashboard Trash action is separately enabled and explicitly confirmed.
 
 ## Run on macOS
 
@@ -49,13 +49,23 @@ The local server reads the report folder and queries the selected SQLite index o
 
 Search the complete snapshot by path, file type, extension and storage category. Combine arbitrary minimum/maximum size (MiB) and modification ages (days); sort by allocated or logical size, date, name, extension or type, in either direction. Results are paginated, and totals cover all matching records, not merely the page. The index is immutable and queried read-only; the actual file may change after the scan. "No extension" means the name has no suffix, e.g. LICENSE or a Unix executable. Type recognition uses suffixes and limited path heuristics, not file contents.
 
-Reveal explicitly selects an indexed file in Finder with `open -R` (normal user, no shell, no arbitrary path accepted by the endpoint). It verifies the current inode/device and regular-file type; changed/missing files are rejected. Finder is where the user may separately choose to delete items. There are no delete or move controls.
+Reveal explicitly selects an indexed file in Finder with `open -R` (normal user, no shell, no arbitrary path accepted by the endpoint). It verifies the current inode/device and regular-file type; changed/missing files are rejected. Finder is where the user may separately choose to delete items. V6.1 additionally supports opening verified ordinary personal files with their default application and opt-in multi-file Trash actions in the local File Browser.
 
 ### Diagnostic snapshots
 
 Every scan records the existing battery health and electrical telemetry plus a one-time process list (RSS, CPU, recognized .app group) and an optional relative power score for up to 100 processes from macOS top. RSS can double-count shared pages; process grouping uses executable bundle paths; missing scores are not zero and group scores may be partial. These are not measured watts per app, cumulative battery drain, or Apple Energy Impact equivalence claims. A historical battery table includes system and battery wattage and power source. Use the report selector to compare saved process snapshots. Thermal warnings and available CPU limits come from pmset; reliable temperature sensors are not assumed, and no temperature is fabricated. All snapshots remain local to JSON.
 
-Duplicate detection is deferred. A future optional content scan would first group equal-length files, sample or hash only candidates, then verify identical content using full SHA-256 or byte comparison. No file contents are read for this version's index; hard link deduplication is separate from content duplicate detection.
+### V6.1 — duplicates and optional batch Trash
+
+In the local File Browser, **Find duplicates** groups equal-size indexed personal files, samples their contents, then computes full SHA-256 hashes only for sample matches. No new metadata traversal or content reads during ordinary snapshots. Minimum size defaults to 1 MiB and can be changed. Results are capped at 200 groups / 1,000 files and explicitly marked when incomplete; inaccessible or changed files are skipped. Hashing can take time. Results are session-only.
+
+To enable multi-file Trash controls, start the dashboard as your normal user:
+
+```bash
+python3 app.py --allow-trash
+```
+
+Select files via checkboxes (up to 100), review the exact paths in the confirmation dialog, then confirm. The server uses Finder via AppleScript and never empties Trash or permanently unlinks files. macOS may request Automation permission. Only ordinary single-link regular files under your own home folder are eligible; hidden paths, Library, application bundles, system/external files and the report store are excluded. The live file identity, size and modification time must match the snapshot. No automatic duplicate removal or automatic selection. Failed actions are reported individually; refresh the snapshot after changes. Without the flag, the server rejects Trash requests. The server must not run with sudo.
 
 ## V5 — historical workflow (superseded by V6)
 
@@ -152,7 +162,7 @@ The standalone HTML runs entirely in the browser with no server, installation, e
 2. After manually cleaning up your Mac, run the existing scanner command to create a new JSON report.
 3. Import the new JSON. The Overview selects the newest scan and shows the net free-space change compared with the nearest earlier scan with matching requested scope. Open History to see chronological changes, or Compare scans for category/app/path differences.
 
-History saves up to 30 reports / 100 MiB of report input (50 MiB per report) and never silently evicts earlier reports. Use **Export history** to download a private archive, or remove old snapshots using **Forget**. **Pause saving** prevents persistence of future imports but doesn't remove prior saved history. Forget/Forget all only remove viewer history, not your original JSON or scanned files. If your browser restricts IndexedDB for local HTML files, imports work for the current session and can be exported as a portable archive. For persistent history, use the same browser and file location; browser data can be cleared or evicted. The viewer always remains read-only relative to scanned files.
+History saves up to 30 reports / 100 MiB of report input (50 MiB per report) and never silently evicts earlier reports. Use **Export history** to download a private archive, or remove old snapshots using **Forget**. **Pause saving** prevents persistence of future imports but doesn't remove prior saved history. Forget/Forget all only remove viewer history, not your original JSON or scanned files. If your browser restricts IndexedDB for local HTML files, imports work for the current session and can be exported as a portable archive. For persistent history, use the same browser and file location; browser data can be cleared or evicted. The standalone viewer remains read-only relative to scanned files.
 
 Free-space change means the net change in APFS container availability, not the amount of file data you personally deleted. Scan allocation can differ from true space reclaimed because of snapshots, clones, protected paths and other writes. Comparisons assume the same disk when scope and reported container capacity match; the report cannot prove disk identity.
 
@@ -166,7 +176,7 @@ Free-space change means the net change in APFS container availability, not the a
 - **History:** local snapshots, free-space and scanned-allocation trends, previous-scan deltas, portable archive, local-history controls.
 - **Compare scans:** load two or more reports, choose a baseline, and examine storage/scan differences for comparable scopes. Only matching retained paths are measured; absence from the bounded tree is not evidence of deletion.
 
-The viewer is strictly read-only relative to the audited files. It never searches the live filesystem or requests elevated access; copying a path is explicitly user-initiated. APFS reconciliation and app attribution retain the scanner's limitations. A matching requested scope alone does not guarantee equal access permissions or filesystem state. V4 reports still use schema version 2 and remain compatible with V2/V3 viewers.
+The standalone viewer is strictly read-only relative to the audited files; the optional V6.1 local server provides explicit opt-in Finder Trash actions. It never searches the live filesystem or requests elevated access; copying a path is explicitly user-initiated. APFS reconciliation and app attribution retain the scanner's limitations. A matching requested scope alone does not guarantee equal access permissions or filesystem state. V4 reports still use schema version 2 and remain compatible with V2/V3 viewers.
 
 ## Data contract
 
@@ -186,7 +196,7 @@ Performance includes scan time, total time up through report aggregation, CPU us
 ## Tests
 
 ```bash
-python3 -m unittest -v test_audit_v2.py test_v5.py test_v6.py
+python3 -m unittest -v test_audit_v2.py test_v5.py test_v6.py test_cleanup_actions.py
 # After building native reader:
 python3 -m unittest -v test_native.py
 ```

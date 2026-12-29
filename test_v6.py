@@ -87,6 +87,14 @@ class V6(unittest.TestCase):
             with urllib.request.urlopen(url+"api/files/"+key+"?kind=Video&age=365") as r:self.assertEqual(json.load(r)["count"],1)
             with self.assertRaises(urllib.error.HTTPError):urllib.request.urlopen(origin+"/api/files/"+key)
             with self.assertRaises(urllib.error.HTTPError):urllib.request.urlopen(url+"api/power")
+            with urllib.request.urlopen(url+"api/capabilities") as r:self.assertFalse(json.load(r)["trash"])
+            post=lambda endpoint,body,headers:urllib.request.Request(url+endpoint+"/"+key,data=json.dumps(body).encode(),headers=headers)
+            headers={"Origin":origin,"Content-Type":"application/json"}
+            with urllib.request.urlopen(post("api/duplicates",{"min_bytes":1},headers)) as r:self.assertIn("groups",json.load(r))
+            with self.assertRaises(urllib.error.HTTPError) as err:urllib.request.urlopen(post("api/trash",{"confirm":"MOVE TO TRASH","ids":[1]},headers))
+            self.assertEqual(err.exception.code,403)
+            with self.assertRaises(urllib.error.HTTPError) as err:urllib.request.urlopen(post("api/duplicates",{"min_bytes":1},{}))
+            self.assertEqual(err.exception.code,403)
             self.assertEqual(len(list(self.folder.glob("*.json"))),1)
         finally:server.shutdown();server.server_close();thread.join()
     def test_migration(self):

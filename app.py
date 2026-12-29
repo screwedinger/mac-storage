@@ -14,7 +14,7 @@ import threading
 import time
 import webbrowser
 import power
-import file_index, reports, subprocess, sqlite3
+import file_index, reports, subprocess, sqlite3, cleanup_actions
 from urllib.parse import urlsplit, parse_qs
 
 MAX_REPORT = 50 * 1024**2
@@ -194,7 +194,7 @@ class PowerCache:
             return self.last
 
 
-def make_server(store, port=0):
+def make_server(store, port=0, allow_trash=False):
     token = secrets.token_urlsafe(24)
     prefix = "/" + token + "/"
     power_cache = PowerCache()
@@ -225,6 +225,8 @@ def make_server(store, port=0):
                 if path in ("", "viewer.html"):
                     html = SOURCE.read_text(encoding="utf-8").replace("connect-src 'none'", "connect-src 'self'")
                     return self.reply(200, html.encode(), "text/html; charset=utf-8")
+                if path == "api/capabilities":
+                    return self.reply(200,{"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore)})
                 if path == "api/reports":
                     return self.reply(200, {"reports": store.refresh()})
                 if path.startswith("api/report/"):
@@ -240,7 +242,7 @@ def make_server(store, port=0):
                 return self.reply(404, {"error": "Unavailable"})
         def do_POST(self):
             origin = "http://127.0.0.1:" + str(self.server.server_port)
-            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/")) or self.headers.get("Origin") != origin:
+            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/") or self.path.startswith(prefix+"api/trash/") or self.path.startswith(prefix+"api/duplicates/")) or self.headers.get("Origin") != origin:
                 return self.reply(403, {"error": "Forbidden"})
             try:
                 n = int(self.headers.get("Content-Length", "-1"))
@@ -250,14 +252,38 @@ def make_server(store, port=0):
                 raw = self.rfile.read(n)
                 if len(raw) != n:
                     raise ValueError("Incomplete body")
+                if self.path.startswith(prefix+"api/duplicates/"):
+                    if not isinstance(store,FolderStore): raise ValueError("No snapshot index")
+                    body=json.loads(raw)
+                    db,_=store.index_connection(self.path.rsplit("/",1)[-1])
+                    try: result=cleanup_actions.duplicates(db,Path.home(),store.directory,body.get("min_bytes",1024**2))
+                    finally: db.close()
+                    return self.reply(200,result)
+                if self.path.startswith(prefix+"api/trash/"):
+                    if not allow_trash or os.geteuid()==0 or os.uname().sysname!="Darwin" or not isinstance(store,FolderStore):
+                        return self.reply(403,{"error":"Trash is disabled"})
+                    body=json.loads(raw)
+                    if body.get("confirm")!="MOVE TO TRASH": raise ValueError("Confirmation required")
+                    db,_=store.index_connection(self.path.rsplit("/",1)[-1])
+                    try: result=cleanup_actions.trash(db,body.get("ids"),Path.home(),store.directory)
+                    finally: db.close()
+                    return self.reply(200,{"results":result})
                 if self.path.startswith(prefix+"api/reveal/"):
                     if not isinstance(store,FolderStore) or os.uname().sysname!="Darwin": raise ValueError("Finder only on macOS")
                     db,_=store.index_connection(self.path.rsplit("/",1)[-1])
-                    try: file_index.reveal(db,json.loads(raw)["id"],subprocess.run)
+                    try:
+                        body=json.loads(raw)
+                        if body.get("mode")=="open":
+                            row=db.execute("SELECT "+cleanup_actions.COLS+" FROM files WHERE id=?",(int(body["id"]),)).fetchone()
+                            if row is None: raise ValueError("File not indexed")
+                            path,_=cleanup_actions.verified(row,Path.home(),store.directory)
+                            subprocess.run(["/usr/bin/open",path],check=True,timeout=10)
+                        else:
+                            file_index.reveal(db,body["id"],subprocess.run)
                     finally: db.close()
                     return self.reply(200,{"ok":True})
                 return self.reply(200, store.save(raw))
-            except (OSError, ValueError, UnicodeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
+            except (OSError, ValueError, TypeError, AttributeError, OverflowError, UnicodeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
                 return self.reply(400, {"error": "Invalid report"})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
     return server, prefix
@@ -268,6 +294,7 @@ def main():
     p.add_argument("--report-dir", type=Path, default=reports.folder())
     p.add_argument("--no-desktop", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--no-open", action="store_true")
+    p.add_argument("--allow-trash",action="store_true",help="enable confirmed Finder Trash actions for ordinary personal files")
     args = p.parse_args()
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         p.error("Run the dashboard as your normal user, not sudo")
@@ -276,7 +303,7 @@ def main():
         if directory==reports.folder(): reports.prepare()
         if directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid!=os.getuid() or directory.stat().st_mode&0o077: raise ValueError("Report folder must be private and owned by you")
         store = FolderStore(directory)
-        server, prefix = make_server(store)
+        server, prefix = make_server(store,allow_trash=args.allow_trash)
     except (OSError, ValueError) as exc:
         p.error(str(exc))
     url = "http://127.0.0.1:" + str(server.server_port) + prefix
