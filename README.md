@@ -1,16 +1,29 @@
 # mac-storage-audit
 
-A read-only, offline macOS disk-usage scanner. V1 is retained unchanged as a performance baseline; V2 adds structured reporting and live diagnostics. No third-party Python packages are required, and no deletion or network access is performed.
+A read-only, offline macOS disk-usage scanner. V1 is retained unchanged in Git history as a performance baseline; the active scanner is always `audit.py`. V2 adds structured reporting and live diagnostics. No third-party Python packages are required, and no deletion or network access is performed.
 
-## Run V2 on macOS
+## Run on macOS
 
-Download `mac_storage_audit_v2.py`. For the widest coverage, give Terminal Full Disk Access in System Settings, close and reopen Terminal, then run:
+Clone once into an existing development directory:
 
 ```bash
-sudo /usr/bin/python3 ~/Downloads/mac_storage_audit_v2.py --json ~/Desktop/storage-v2.json
+git -C ~/Developer clone https://github.com/screwedinger/mac-storage.git
 ```
 
-Choose a fresh JSON filename on each run; the program refuses to overwrite an existing report. The text report is printed to the terminal and heartbeat messages go to stderr. `--json -` produces only JSON on stdout (use shell redirection if desired). If `/usr/bin/python3` is not installed, use the absolute path to an existing Python 3.8+ interpreter instead.
+For the widest coverage, give Terminal Full Disk Access in System Settings, then reopen Terminal. On subsequent runs, pull the latest source as your normal user and execute the stable entry point:
+
+```bash
+git -C ~/Developer/mac-storage pull --ff-only
+sudo /usr/bin/python3 ~/Developer/mac-storage/audit.py --json "$HOME/Desktop/storage-$(date +%Y%m%d-%H%M%S).json"
+```
+
+Review new source before running with administrator privileges. Use `sudo` only for the scan, not Git, to avoid granting the Git operation root privileges or creating root-owned repository files. The scanner refuses to overwrite an existing JSON report. Progress is printed to stderr; `--json -` outputs JSON only to stdout. If `/usr/bin/python3` is unavailable, use the absolute path of an existing Python 3.8+ interpreter.
+
+The V1 baseline can be extracted without changing your branch:
+
+```bash
+git -C ~/Developer/mac-storage show 2286054686ed16c9e289507f07ca5e99f7bd836b:mac_storage_audit.py > ~/Downloads/mac_storage_audit_v1.py
+```
 
 Optional flags:
 

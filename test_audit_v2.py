@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-import mac_storage_audit_v2 as m
+import audit as m
 
 class AuditTests(unittest.TestCase):
     def setUp(self):
