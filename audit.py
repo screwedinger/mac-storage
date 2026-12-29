@@ -14,6 +14,7 @@ import json
 import os
 import plistlib
 import stat
+import sqlite3
 import subprocess
 import sys
 import time
@@ -182,7 +183,7 @@ def detail_group(p):
         return "Developer locations"
     return None
 
-VERSION = "6.0.0"
+VERSION = "6.0.1"
 DEFAULT_ROOT = "/System/Volumes/Data"
 SCHEMA_VERSION = 2
 CACHE_NAMES = {"cache", "caches", "code cache", "gpucache", "shadercache",
@@ -1129,7 +1130,7 @@ def main():
         try:
             audit.file_index=file_index.IndexWriter(directory/(name+".sqlite"),snapshot_id)
             atexit.register(audit.file_index.close)
-        except (OSError,ValueError) as exc:
+        except (OSError,ValueError,sqlite3.Error) as exc:
             print("Cannot create file index:",exc,file=sys.stderr);return 2
     print("Metadata engine:", args.engine, file=sys.stderr)
     if args.profile!="full":
@@ -1139,6 +1140,10 @@ def main():
         audit.scan()
     except KeyboardInterrupt:
         print("Scan interrupted; no complete report.",file=sys.stderr); return 130
+    except (sqlite3.Error,OverflowError) as exc:
+        print(f"Cannot write file index: {type(exc).__name__}: {exc}; no complete report.",file=sys.stderr)
+        if audit.file_index: audit.file_index.close()
+        return 1
     except (OSError,ValueError) as exc:
         print(f"Cannot scan root: {type(exc).__name__}",file=sys.stderr); return 1
     finally:
@@ -1153,7 +1158,7 @@ def main():
             t=time.monotonic()
             audit.file_index.finish()
             report["file_index"]={"version":1,"snapshot_id":snapshot_id,"filename":name+".sqlite","entries":audit.file_index.count,"bytes":audit.file_index.target.stat().st_size,"finalize_seconds":round(time.monotonic()-t,3)}
-        except (OSError,ValueError) as exc:
+        except (OSError,ValueError,sqlite3.Error,OverflowError) as exc:
             print("Cannot finalize file index:",exc,file=sys.stderr);return 1
     if prior:
         try: report["comparison"]=compare_reports(report,prior)

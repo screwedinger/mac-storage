@@ -6,6 +6,11 @@ from file_analytics import extension, file_type
 COLS = "id,path,extension,kind,category,owner,allocated,logical,mtime,birthtime"
 ORDER = {"allocated":"allocated","logical":"logical","oldest":"mtime","newest":"mtime","name":"path COLLATE NOCASE","extension":"extension","category":"category","kind":"kind"}
 
+def sqlite_identity(value):
+    """Represent an unsigned 64-bit filesystem ID losslessly in SQLite INTEGER."""
+    return value - (1 << 64) if (1 << 63) <= value < (1 << 64) else value
+
+
 class IndexWriter:
     def __init__(self, target, snapshot_id):
         self.target=Path(target)
@@ -22,7 +27,11 @@ class IndexWriter:
         if not sz.entries: return
         raw=os.fsencode(path); display=raw.decode("utf-8","backslashreplace")
         ext=extension(name)
-        self.rows.append((display,raw,ext,file_type(name,ext,category),category,owner or "",sz.allocated,sz.logical,getattr(st,"st_mtime",None),getattr(st,"st_birthtime",None),st.st_dev,st.st_ino))
+        # Audit.owner_for returns (app name, component, attribution confidence).
+        # SQLite accepts scalar TEXT, not that tuple. Preserve the app name.
+        owner_name = owner[0] if owner else ""
+        owner_name = owner_name.encode("utf-8","backslashreplace").decode("utf-8")
+        self.rows.append((display,raw,ext,file_type(name,ext,category),category,owner_name,sz.allocated,sz.logical,getattr(st,"st_mtime",None),getattr(st,"st_birthtime",None),sqlite_identity(st.st_dev),sqlite_identity(st.st_ino)))
         self.count+=1
         if len(self.rows)>=4096: self.flush()
     def flush(self):
@@ -72,7 +81,7 @@ def reveal(db,row_id,runner):
     r=db.execute("SELECT raw_path,dev,ino FROM files WHERE id=?",(int(row_id),)).fetchone()
     if not r: raise ValueError("File not indexed")
     path=os.fsdecode(r[0]); st=os.lstat(path)
-    if (st.st_dev,st.st_ino)!=(r[1],r[2]): raise ValueError("File changed since snapshot; run a fresh scan")
+    if (sqlite_identity(st.st_dev),sqlite_identity(st.st_ino))!=(r[1],r[2]): raise ValueError("File changed since snapshot; run a fresh scan")
     import stat
     if not stat.S_ISREG(st.st_mode): raise ValueError("Not a regular file")
     runner(["/usr/bin/open","-R",path],check=True,timeout=10)
