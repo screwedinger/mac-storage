@@ -14,7 +14,7 @@ import threading
 import time
 import webbrowser
 import power
-import file_index, reports, subprocess, sqlite3, cleanup_actions, live_state, snapshot_job, change_index, duplicate_jobs
+import file_index, reports, subprocess, sqlite3, cleanup_actions, live_state, snapshot_job, change_index, duplicate_jobs, recordings
 from urllib.parse import urlsplit, parse_qs
 
 MAX_REPORT = 50 * 1024**2
@@ -177,15 +177,16 @@ class FolderStore:
 class PowerCache:
     """Controller reads run separately so a slow system_profiler cannot stall live disk samples."""
     def __init__(self):
-        self.lock=threading.Lock();self.health={};self.health_at=-1e9
+        self.lock=threading.Lock();self.health={};self.health_at=-1e9;self.health_timestamp=None
         self.last=None;self.at=-1e9;self.busy=False
     def _sample(self):
         try:
             now=time.monotonic()
-            if now-self.health_at>60:
+            if now-self.health_at>900:
                 self.health=power.profiler_health() if power.sys.platform=="darwin" else {}
-                self.health_at=now
+                self.health_at=now;self.health_timestamp=power.timestamp()
             result=power.collect(self.health)
+            result["health_sample_utc"]=self.health_timestamp
         except Exception:
             result={"available":False,"timestamp_utc":power.timestamp(),"reason":"Battery sample unavailable"}
         with self.lock:self.last=result;self.at=time.monotonic();self.busy=False
@@ -206,6 +207,14 @@ def make_server(store, port=0, allow_trash=False, live_volume=None):
     live = live_state.LiveState(Path.home(),power_cache,volume_path=live_volume,exclude=(store.directory,))
     duplicate_job=duplicate_jobs.DuplicateJobs(store,Path.home())
     job = snapshot_job.SnapshotJob(store.directory)
+    telemetry=None;checkpoints=None;diagnostic_error=None
+    if isinstance(store,FolderStore):
+        try:
+            diagnostic_dir=recordings.private_dir(store.directory/"Diagnostics")
+            checkpoints=recordings.Checkpoints(diagnostic_dir,live,store.directory)
+            telemetry=recordings.Telemetry(diagnostic_dir,live.get)
+        except (OSError,ValueError,sqlite3.Error) as e:
+            diagnostic_error=str(e)
     can_snapshot = isinstance(store,FolderStore) and os.uname().sysname=="Darwin" and os.geteuid()!=0 and Path(store.directory).resolve()==reports.folder().resolve()
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -234,7 +243,16 @@ def make_server(store, port=0, allow_trash=False, live_volume=None):
                 if path in ("", "viewer.html"):
                     return self.reply(200, html, "text/html; charset=utf-8")
                 if path == "api/capabilities":
-                    return self.reply(200,{"api_version":8,"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore),"snapshot":can_snapshot})
+                    return self.reply(200,{"api_version":9,"checkpoints":checkpoints is not None,"telemetry":telemetry is not None,"diagnostic_error":diagnostic_error,"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore),"snapshot":can_snapshot})
+                if path=="api/telemetry" and telemetry:
+                    return self.reply(200,telemetry.history(parse_qs(url.query).get("hours",["1"])[-1]))
+                if path=="api/telemetry/export" and telemetry:
+                    return self.reply(200,telemetry.export(parse_qs(url.query).get("hours",["24"])[-1]))
+                if path=="api/checkpoints" and checkpoints:
+                    params=parse_qs(url.query)
+                    return self.reply(200,checkpoints.list(params.get("offset",["0"])[-1],params.get("limit",["100"])[-1]))
+                if path.startswith("api/checkpoints/") and checkpoints:
+                    return self.reply(200,checkpoints.get(path.rsplit("/",1)[-1]))
                 if path == "api/live" and isinstance(store,FolderStore):
                     params=parse_qs(url.query)
                     return self.reply(200,live.get(params.get("watch",[None])[-1],params.get("reset",["0"])[-1]=="1",params.get("refresh",["0"])[-1]=="1"))
@@ -270,7 +288,7 @@ def make_server(store, port=0, allow_trash=False, live_volume=None):
                 return self.reply(404, {"error": "Unavailable"})
         def do_POST(self):
             origin = "http://127.0.0.1:" + str(self.server.server_port)
-            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/") or self.path.startswith(prefix+"api/trash/") or self.path.startswith(prefix+"api/duplicate-scan/") or self.path.startswith(prefix+"api/duplicates/") or self.path==prefix+"api/snapshot") or self.headers.get("Origin") != origin:
+            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/") or self.path.startswith(prefix+"api/trash/") or self.path.startswith(prefix+"api/duplicate-scan/") or self.path.startswith(prefix+"api/duplicates/") or self.path==prefix+"api/snapshot" or self.path==prefix+"api/checkpoints" or self.path==prefix+"api/telemetry/settings") or self.headers.get("Origin") != origin:
                 return self.reply(403, {"error": "Forbidden"})
             try:
                 n = int(self.headers.get("Content-Length", "-1"))
@@ -280,6 +298,14 @@ def make_server(store, port=0, allow_trash=False, live_volume=None):
                 raw = self.rfile.read(n)
                 if len(raw) != n:
                     raise ValueError("Incomplete body")
+                if self.path==prefix+"api/checkpoints":
+                    if not checkpoints:return self.reply(503,{"error":"Checkpoint storage unavailable"})
+                    try:return self.reply(200,checkpoints.save(json.loads(raw)))
+                    except (OSError,ValueError,sqlite3.Error,TypeError) as e:return self.reply(400,{"error":str(e)})
+                if self.path==prefix+"api/telemetry/settings":
+                    if not telemetry:return self.reply(503,{"error":"Telemetry storage unavailable"})
+                    try:return self.reply(200,telemetry.set_enabled(json.loads(raw).get("enabled")))
+                    except (ValueError,sqlite3.Error) as e:return self.reply(400,{"error":str(e)})
                 if self.path==prefix+"api/snapshot":
                     if not can_snapshot:return self.reply(403,{"error":"Full snapshot launch unavailable"})
                     if json.loads(raw).get("confirm")!="SAVE SNAPSHOT":raise ValueError("Confirmation required")
@@ -322,6 +348,7 @@ def make_server(store, port=0, allow_trash=False, live_volume=None):
                 return self.reply(400, {"error": "Invalid report"})
     class Server(http.server.ThreadingHTTPServer):
         def server_close(self):
+            if telemetry:telemetry.close()
             live.close()
             super().server_close()
     server = Server(("127.0.0.1", port), Handler)
@@ -347,7 +374,7 @@ def main():
         p.error(str(exc))
     url = "http://127.0.0.1:" + str(server.server_port) + prefix
     print("Private local dashboard:", url, flush=True)
-    print("Snapshot folder:", store.directory, "\nLive reads only while viewing Live. Snapshots are manual. Stop with Ctrl+C when finished.", flush=True)
+    print("Snapshot folder:", store.directory, "\nLightweight telemetry records while the server runs (pause in History). Full and selective saves are manual. Stop with Ctrl+C when finished.", flush=True)
     if not args.no_open:
         webbrowser.open(url)
     try:

@@ -45,6 +45,26 @@ Finder reveal, Open and the optional previously enabled Trash workflow are uncha
 
 **History** provides weekly/monthly summaries over the lightweight measurements from all saved reports on disk (full details still obey the viewer memory cap). It compares the end of each recorded period with the previous recorded period end, displaying actual observed dates, cycle-count difference, 30-day equivalent cycle rate, free-space and allocation changes, and last observed health. The first period compares its own earliest/latest samples. Missing intervals are not filled with invented readings, and a single initial snapshot yields no change. Matching scope and APFS capacity are used as a comparability check, assuming this is the same Mac.
 
+## V9 — selective checkpoints and continuous lightweight recording
+
+Use the existing launcher after pulling the update. No reinstallation or new commands are required.
+
+**Save data** opens a panel with optional label and independently selectable measurements:
+- SSD space (usable capacity and available bytes from statvfs).
+- Battery and power (latest controller sample, cycle count, capacity health, charging status, electrical watts and timestamp).
+- System load (1/5/15-minute load averages).
+- Apps, processes and thermal warnings (one-time process CPU/RSS, relative power scores, and pmset warnings; not per-app watts or actual temperature).
+- Specific folder (fresh, metadata-only traversal on the internal Data volume, hard-link deduplication, logical/allocated bytes, file counts, errors, and the 25 largest paths).
+- Latest completed Live scan (copies the existing result and baseline comparison, with its own observation timestamp).
+
+The same panel still offers **Save full snapshot**, which runs the existing scanner and saves its complete accessible inventory (JSON plus SQLite index). A checkpoint is deliberately not a full inventory, and does not replace or modify existing reports. Folder checkpoints use a temporary index and a 90-second cooperative deadline, with no whole-home/disk scan permitted. They do not read file contents; permission failures or shared APFS blocks can affect the totals.
+
+**History → Checkpoints** lists, compares and exports separately saved JSONs. Select two records to compare shared fields. Folder/path comparisons require the same scope. For any cleanup, save available SSD space and the specific folder before and after; compare both the observed folder allocation and actual available volume bytes. For Ollama, use its own CLI to remove the exact model, not manual blob deletion. No automatic deletion.
+
+**History → Recorded readings** records a lightweight sample every five seconds while the dashboard's launcher process runs (even if the tab is not visible). It stores usable SSD space, temporary Live index allocation, system load averages, battery charge/cycle/health, power source, charging state, voltage and controller power. Battery capacity health from system_profiler is cached for 15 minutes; controller reads have their own timestamp, and stale/unavailable controller samples are null in the recorder. No repeated process listings or file traversals are needed for recording. Pause/resume persists across launcher restarts. Closing the launcher stops recording; sleep and downtime create gaps. The database is local, append-only with no automatic retention deletion. A second running launcher cannot create a second recorder. Chart ranges: 1/6/24 hours, 7/30 days. Export bucketed chart JSON for the selected range or raw samples for up to 24 hours at a time.
+
+All new files are stored privately in `~/Desktop/Storage Atlas Reports/Diagnostics/` (individual checkpoint JSONs and `telemetry.sqlite`). Keep this directory out of Git and do not share raw file names/process names unintentionally. The dashboard is non-root, only full manual snapshots can request sudo. Historical full-snapshot comparison remains separate and backwards compatible. The audit scanner's schema and version remain unchanged in this dashboard update.
+
 ## V6 — snapshot-first workflow (historical baseline)
 
 In the existing clone, **as your normal user**:

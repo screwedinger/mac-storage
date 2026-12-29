@@ -25,12 +25,14 @@ main{min-width:0}.topbar{display:flex;align-items:center;justify-content:space-b
 .file-workspace input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}.file-workspace input[type=number]{max-width:130px}.file-workspace .toolbar{flex-wrap:wrap}.file-workspace .file-results .card{margin:8px 0} 
 .dash-actions{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 24px}.dash-focus{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin:0 0 28px}.dash-section{min-width:0;border-top:1px solid var(--border);padding:18px 0 0}.dash-value{font-size:32px;font-weight:650;letter-spacing:-1.5px;margin:8px 0 2px}.dash-section .row>*:first-child{overflow-wrap:anywhere}.dash-details{padding:13px 0;border-top:1px solid var(--border);margin:12px 0}.dash-details summary{cursor:pointer;color:var(--muted);font-size:13px}.dash-path{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;padding:11px 0;border:0;border-bottom:1px solid var(--border);background:none;color:inherit;cursor:pointer}.dash-path>div{min-width:0}.dash-path strong{white-space:nowrap;font-size:13px}.watch-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}.watch-controls input{flex:1;min-width:200px}.watch-controls select{max-width:100%}.live-body{margin-top:24px}
 @media(max-width:760px){.dash-focus{grid-template-columns:1fr;gap:20px}.watch-controls input{min-width:100%;flex-basis:100%}}
+
+.history-tabs{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:22px}.save-choices{display:flex;flex-direction:column;gap:5px;margin:18px 0}.save-choice{display:flex;align-items:flex-start;gap:13px;padding:12px 0;border-bottom:1px solid var(--border);cursor:pointer}.save-choice input{width:auto;margin-top:3px;flex:none}.save-choice p{margin:4px 0 0}.save-choices>input{width:100%;margin:4px 0 8px}.drawer-content>input{width:100%;margin-top:10px}.drawer-content>button{margin-top:10px}.drawer-content h3{margin-top:20px}
 </style>
 </head>
 <body>
 <div class="shell">
-<aside class="sidebar"><div class="brand"><div class="brand-mark" id="brandIcon"></div><div class="brand-copy"><div class="brand-name">Storage Atlas</div><div class="small muted">macOS storage</div></div></div><nav class="nav" id="nav" aria-label="Main navigation"></nav><div class="side-foot"><div class="secure" id="secure"></div><div class="small muted">V7 · Live + snapshots</div></div></aside>
-<main><header class="topbar"><div class="top-left"><button class="button icon" id="railToggle" title="Toggle sidebar" aria-label="Toggle sidebar" aria-expanded="true"></button><span class="crumb-page" id="pageLabel">Overview</span><span class="top-divider"></span><div><div class="title-mini" id="activeLabel">No report loaded</div><div class="report-meta" id="reportMeta">No scan selected</div></div></div><div class="top-right"><select id="reportSelect" aria-label="Active report" class="hidden"></select><button class="button icon" id="theme" title="Switch theme" aria-label="Switch theme"></button><button class="button primary" id="loadBtn" title="Import report" aria-label="Import report"></button><button class="button primary hidden" id="saveSnapshotBtn" title="Save a full dated snapshot">Save snapshot</button><button class="button" id="refreshBtn" title="Refresh local report folder">Refresh</button><button class="button" id="folderBtn" title="Import report folder">Folder</button><input type="file" id="folderInput" webkitdirectory multiple class="hidden"><input type="file" id="fileInput" multiple accept=".json,application/json" class="hidden"></div></header><section class="content" id="content" aria-live="polite"></section></main>
+<aside class="sidebar"><div class="brand"><div class="brand-mark" id="brandIcon"></div><div class="brand-copy"><div class="brand-name">Storage Atlas</div><div class="small muted">macOS storage</div></div></div><nav class="nav" id="nav" aria-label="Main navigation"></nav><div class="side-foot"><div class="secure" id="secure"></div><div class="small muted">V9 · Diagnostics</div></div></aside>
+<main><header class="topbar"><div class="top-left"><button class="button icon" id="railToggle" title="Toggle sidebar" aria-label="Toggle sidebar" aria-expanded="true"></button><span class="crumb-page" id="pageLabel">Overview</span><span class="top-divider"></span><div><div class="title-mini" id="activeLabel">No report loaded</div><div class="report-meta" id="reportMeta">No scan selected</div></div></div><div class="top-right"><select id="reportSelect" aria-label="Active report" class="hidden"></select><button class="button icon" id="theme" title="Switch theme" aria-label="Switch theme"></button><button class="button primary" id="loadBtn" title="Import report" aria-label="Import report"></button><button class="button primary hidden" id="saveSnapshotBtn" title="Choose diagnostic data to save">Save data</button><button class="button" id="refreshBtn" title="Refresh local report folder">Refresh</button><button class="button" id="folderBtn" title="Import report folder">Folder</button><input type="file" id="folderInput" webkitdirectory multiple class="hidden"><input type="file" id="fileInput" multiple accept=".json,application/json" class="hidden"></div></header><section class="content" id="content" aria-live="polite"></section></main>
 </div><div class="overlay" id="overlay"></div><aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-label="Storage details"><div class="drawer-top"><h2>Details</h2><button class="button icon" id="closeDrawer" aria-label="Close details">✕</button></div><div class="drawer-content" id="drawerContent"></div></aside><div class="toast" id="toast" role="status"></div>
 <script>
 "use strict";
@@ -138,19 +140,19 @@ async function refreshPower(){
  }catch(e){livePower={available:false,reason:"Local power endpoint unavailable"}}
  finally{powerLoading=false;if(section==="powerView")render()}
 }
-let liveReading=null,liveBaseline=null,liveBusy=false,liveError="",liveBody=null,jobPending=false,jobChecking=false,canSaveSnapshot=false;
+let liveReading=null,liveBaseline=null,liveBusy=false,liveError="",liveBody=null,jobPending=false,jobChecking=false,canSaveSnapshot=false,canSaveCheckpoint=false,canRecordTelemetry=false,diagnosticError="";
 const signed=(v,fn=fmt)=>isNum(v)?(v>0?"+":"")+fn(v):"—";
 let watchPath="disk",watchReset=false,watchRefresh=false,watchGeneration=0,liveTrace=[],watchTrace=[],jobTrace=[],jobStatus="idle";
 function changeWatch(path){
  watchPath=path||"disk";watchReset=true;watchRefresh=false;watchGeneration++;liveReading=null;liveBaseline=null;liveTrace=[];watchTrace=[];liveError="";drawLive();refreshLive();
 }
 function livePage(){
- content.append(header("Live changes","Current disk space and observed file changes",button("Reset baseline",()=>changeWatch(watchPath))));
+ content.append(header("Live changes","Current disk space and observed file changes",button("Reset baseline",()=>changeWatch(watchPath)),canSaveCheckpoint?button("Save live result",()=>showSavePanel(true)):null));
  if(!localMode){content.append(empty("Local server required","Open your Storage Atlas launcher."));return}
  const picker=el("input");picker.type="text";picker.placeholder="Optional folder path";picker.value=watchPath==="disk"||watchPath==="home"?"":watchPath;picker.setAttribute("aria-label","Optional folder path");
  const choice=select([["disk","Entire internal disk"],["home","Home folder"],["custom","Custom folder"]],watchPath==="disk"||watchPath==="home"?watchPath:"custom",v=>{picker.disabled=v!=="custom";if(v!=="custom")changeWatch(v)},"Live scan scope");picker.disabled=watchPath==="disk"||watchPath==="home";
  const controls=el("div","watch-controls");append(controls,choice,picker,button("Watch folder",()=>{const p=picker.value.trim();if(p){choice.value="custom";picker.disabled=false;changeWatch(p)}}),button("Refresh file scan",()=>{watchRefresh=true;refreshLive()},"button primary"));
- content.append(controls,el("p","small muted","Default: entire internal Data volume. Space and power refresh every 5s; file metadata is scanned in the background, with a 30s cooldown between passes. No permanent snapshots are saved."));
+ content.append(controls,el("p","small muted","Default: entire internal Data volume. Space and power refresh every 5s; file metadata is scanned in the background, with a 30s cooldown between passes. No full snapshots are saved automatically. Lightweight telemetry may record if enabled."));
  liveBody=el("div","live-body");content.append(liveBody);drawLive();refreshLive();
 }
 function drawLive(){
@@ -175,7 +177,7 @@ function drawLive(){
  }
  liveBody.replaceChildren(hero,charts,grid("two",scanner,battery));
  if(m?.result?.comparison){const c=m.result.comparison;liveBody.append(changeTable(c,"Changes since baseline",true))}
- liveBody.append(el("p","small muted",liveError?liveError+" · stale readings":"Last sample "+dateLabel(liveReading.timestamp_utc)+" · readings update only while this view is visible. File differences are observed metadata, not proof of deletion; inaccessible paths, shared blocks, system writes and Trash can affect totals. Report and live scratch files excluded from attribution; they still occupy SSD space."));
+ liveBody.append(el("p","small muted",liveError?liveError+" · stale readings":"Last sample "+dateLabel(liveReading.timestamp_utc)+" · this view refreshes while visible. File differences are observed metadata, not proof of deletion; inaccessible paths, shared blocks, system writes and Trash can affect totals. Report and live scratch files excluded from attribution; they still occupy SSD space."));
 }
 async function refreshLive(){
  if(!localMode||section!=="live"||document.hidden||liveBusy)return;
@@ -185,7 +187,37 @@ async function refreshLive(){
  const p=x.watch?.progress;if(p){if(watchTrace.length&&watchTrace.at(-1).elapsed>p.elapsed_seconds)watchTrace=[];watchTrace.push({time,elapsed:p.elapsed_seconds,entries:p.entries});if(watchTrace.length>180)watchTrace.shift()}else watchTrace=[];
  drawLive()}}catch(e){if(generation===watchGeneration){liveError="Live data unavailable: "+e.message;drawLive()}}finally{liveBusy=false;if(generation!==watchGeneration)refreshLive()}
 }
-function snapshotButtonState(){const b=$("saveSnapshotBtn");b.disabled=jobPending||!canSaveSnapshot;b.textContent=jobPending?"Saving…":"Save snapshot"}
+function snapshotButtonState(){const b=$("saveSnapshotBtn");b.disabled=!canSaveCheckpoint&&(!canSaveSnapshot||jobPending);b.textContent=jobPending?"Save data · scan running":"Save data";b.classList[canSaveCheckpoint||canSaveSnapshot?"remove":"add"]("hidden")}
+let savingCheckpoint=false;
+function showSavePanel(includeLive=false){
+ if(!canSaveCheckpoint&&!canSaveSnapshot){toast("Saving is unavailable in this viewer.");return}
+ priorFocus=document.activeElement;const n=$("drawerContent");n.replaceChildren();
+ n.append(el("h2","","Save data"),el("p","small muted","Choose exactly what you need. A checkpoint and a full snapshot are separate records."));
+ if(canSaveCheckpoint){
+ const label=el("input");label.type="text";label.value="";label.maxLength=160;label.placeholder="Optional label (e.g. Before cleanup)";label.setAttribute("aria-label","Checkpoint label");
+ const options=[
+ ["storage","SSD space","Available and total capacity, without a file scan.",true],
+ ["power","Battery & power","Latest timestamped controller data, cycle count and health.",true],
+ ["system","System load","1, 5 and 15-minute load averages.",true],
+ ["processes","Apps, processes & thermal","One-time CPU, RSS, relative power scores and thermal warning snapshot.",false],
+ ["folder","Specific folder","Fresh metadata scan of one folder, including top 25 files.",false],
+ ["live","Latest completed Live scan","Save the observed allocation and available changes from the current session.",includeLive]
+ ];
+ const fields={},choices=el("div","save-choices"),folder=el("input");folder.type="text";folder.value="";folder.placeholder="e.g. ~/.ollama/models or ~/Downloads";folder.setAttribute("aria-label","Folder to measure");folder.disabled=true;
+ for(const [key,name,desc,checked] of options){const box=el("input");box.type="checkbox";box.checked=checked;box.setAttribute("aria-label",name);fields[key]=box;choices.append(append(el("label","save-choice"),box,append(el("div"),el("strong","",name),el("p","small muted",desc))));if(key==="folder"){choices.append(folder);box.addEventListener("change",()=>{folder.disabled=!box.checked})}}
+ const status=el("p","small muted"),saveButton=button("Save selected measurements",async()=>{
+ if(savingCheckpoint)return;const sections=Object.keys(fields).filter(k=>fields[k].checked);
+ if(!sections.length){status.textContent="Select at least one measurement.";return}
+ if(sections.includes("folder")&&!folder.value.trim()){status.textContent="Enter the folder to measure.";return}
+ savingCheckpoint=true;saveButton.disabled=true;status.textContent=sections.includes("folder")?"Measuring folder metadata…":"Saving measurements…";
+ try{const saved=await localRequest("checkpoints",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sections,label:label.value||"",folder:folder.value||""})});status.textContent="Saved "+dateLabel(saved.timestamp_utc);toast("Checkpoint saved to your report folder.");if(section==="history"&&historyView==="checkpoints")render();n.append(button("View checkpoints",()=>{close();historyView="checkpoints";go("history")}))}
+ catch(e){status.textContent=e.message||"Checkpoint could not be saved."}finally{savingCheckpoint=false;saveButton.disabled=false}
+ },"button primary");
+ n.append(label,choices,saveButton,status,el("div","divider"));
+ }
+ if(canSaveSnapshot){const full=button(jobPending?"Full scan running":"Save full snapshot",()=>{close();startSnapshot()},"button");full.disabled=jobPending;n.append(el("h3","","Complete inventory"),el("p","small muted","Run the full diagnostic scan (JSON + SQLite index). Terminal may request your password."),full)}
+ $("drawer").classList.add("open");$("overlay").classList.add("open");$("closeDrawer").focus()
+}
 async function startSnapshot(){
  if(!canSaveSnapshot||jobPending)return;
  if(!confirm("Save a full storage and battery snapshot? Terminal will open and may request your administrator password. Nothing is deleted."))return;
@@ -197,7 +229,7 @@ async function checkSnapshot(){
  if(!localMode||!jobPending||jobChecking||document.hidden)return;
  jobChecking=true;try{const x=await localRequest("snapshot-status");jobStatus=x.state;jobTrace=x.progress?.samples||jobTrace;if(section==="performance")render();if(x.state==="completed"||x.state==="failed"){jobPending=false;snapshotButtonState();if(x.state==="completed"){await syncLocalReports(true);toast("Snapshot saved to your report folder.")}else toast("Scan failed; check the Terminal output.")}}catch(e){}finally{jobChecking=false}
 }
-if(localMode){localRequest("capabilities").then(c=>{serverMismatch=c?.api_version!==8;if(serverMismatch)render();canSaveSnapshot=!!c?.snapshot&&!serverMismatch;if(canSaveSnapshot){$("saveSnapshotBtn").classList.remove("hidden");snapshotButtonState();localRequest("snapshot-status").then(x=>{jobPending=x.state==="running";jobStatus=x.state;jobTrace=x.progress?.samples||[];snapshotButtonState()}).catch(()=>{})}}).catch(()=>{})}
+if(localMode){localRequest("capabilities").then(c=>{serverMismatch=c?.api_version!==9;canSaveSnapshot=!!c?.snapshot&&!serverMismatch;canSaveCheckpoint=!!c?.checkpoints&&!serverMismatch;canRecordTelemetry=!!c?.telemetry&&!serverMismatch;diagnosticError=c?.diagnostic_error||"";snapshotButtonState();if(serverMismatch||section==="history")render();if(canSaveSnapshot)localRequest("snapshot-status").then(x=>{jobPending=x.state==="running";jobStatus=x.state;jobTrace=x.progress?.samples||[];snapshotButtonState()}).catch(()=>{})}).catch(()=>{})}
 const ageOrder=["0–30 days","30–90 days","90–365 days","365+ days","Future / unknown"];
 let insightScope="all",insightQuery="";
 function insights(){
@@ -229,7 +261,7 @@ function batteryTrends(){
 }
 function powerView(){
  const d=reports.length?data().power:null;
- const controls=null;
+ const controls=localMode?button("Recorded readings",()=>{historyView="telemetry";telemetryMetric="system_load_watts";go("history")}):null;
  content.append(header("Power view","Battery health, charging and system power.",controls));batteryTrends();
  if(!d?.available){content.append(empty("Battery information unavailable","Collect a fresh macOS snapshot."));if(reports.length)processSnapshot(data().diagnostics);return}
  const state=d.external_power===true?(d.charging===true?"AC connected · Charging":d.charging===false?"AC connected · Not charging":"AC connected"):d.external_power===false?"On battery":"Power source unavailable";
@@ -311,7 +343,7 @@ function resetReport(){selectedNode=data().tree.path;expanded=new Set([selectedN
 function switchReport(i){active=Number(i);baseline=-1;resetReport();render()}
 function go(s){section=s;render();if(s==="live")refreshLive();window.scrollTo({top:0,behavior:"instant"})}
 function setTheme(t){document.documentElement.dataset.theme=t;$("theme").replaceChildren(icon(t==="dark"?"sun":"moon"));$("theme").title=t==="dark"?"Light mode":"Dark mode"}
-$("brandIcon").append(icon("storage"));append($("secure"),icon("shield"),el("span","secure-text","Offline · read-only"));append($("loadBtn"),icon("upload"),el("span","load-label","Import"));$("loadBtn").onclick=()=>$("fileInput").click();$("refreshBtn").classList[localMode?"remove":"add"]("hidden");$("refreshBtn").onclick=()=>syncLocalReports(true);$("saveSnapshotBtn").onclick=startSnapshot;$("folderBtn").onclick=()=>$("folderInput").click();$("folderInput").onchange=e=>{loadFiles([...e.target.files].filter(f=>f.name.toLowerCase().endsWith(".json")));e.target.value=""};$("fileInput").onchange=e=>{loadFiles([...e.target.files]);e.target.value=""};$("reportSelect").onchange=e=>switchReport(e.target.value);$("theme").onclick=()=>setTheme(document.documentElement.dataset.theme==="dark"?"light":"dark");setTheme("dark");$("railToggle").append(icon("panel"));$("railToggle").onclick=()=>{railCollapsed=!railCollapsed;updateRail()};updateRail();
+$("brandIcon").append(icon("storage"));append($("secure"),icon("shield"),el("span","secure-text","Offline · read-only"));append($("loadBtn"),icon("upload"),el("span","load-label","Import"));$("loadBtn").onclick=()=>$("fileInput").click();$("refreshBtn").classList[localMode?"remove":"add"]("hidden");$("refreshBtn").onclick=()=>syncLocalReports(true);$("saveSnapshotBtn").onclick=()=>showSavePanel();$("folderBtn").onclick=()=>$("folderInput").click();$("folderInput").onchange=e=>{loadFiles([...e.target.files].filter(f=>f.name.toLowerCase().endsWith(".json")));e.target.value=""};$("fileInput").onchange=e=>{loadFiles([...e.target.files]);e.target.value=""};$("reportSelect").onchange=e=>switchReport(e.target.value);$("theme").onclick=()=>setTheme(document.documentElement.dataset.theme==="dark"?"light":"dark");setTheme("dark");$("railToggle").append(icon("panel"));$("railToggle").onclick=()=>{railCollapsed=!railCollapsed;updateRail()};updateRail();
 function drawNav(){const n=$("nav");n.replaceChildren();$("pageLabel").textContent=menus.find(m=>m[0]===section)?.[1]||"Overview";for(const [label,items] of menuGroups){const g=el("div","nav-group"),hidden=collapsedGroups.has(label);const heading=button("",()=>{if(collapsedGroups.has(label))collapsedGroups.delete(label);else collapsedGroups.add(label);drawNav()},"nav-group-title");append(heading,el("span","",label),icon(hidden?"chevron":"down"));heading.setAttribute("aria-expanded",String(!hidden));const list=el("div","nav-group-items"+(hidden?" group-hidden":""));for(const [key,name,ic] of items){const b=button("",()=>go(key),"nav-item"+(section===key?" active":""),ic);b.append(el("span","nav-text",name));b.title=name;b.setAttribute("aria-label",name);if(section===key)b.setAttribute("aria-current","page");list.append(b)}append(g,heading,list);n.append(g)}}
 function render(){drawNav();content.replaceChildren();if(serverMismatch)content.append(banner("The local server is running an older version. Stop the old launcher Terminal, then reopen the shortcut before using live features."));if(!reports.length){$("activeLabel").textContent="No report loaded";$("reportMeta").textContent="No scan selected";$("reportSelect").classList.add("hidden");if(section==="live"){livePage();return}if(section==="history"){history();return}if(section==="powerView"){powerView();return}if(section==="performance"){performance();return}const drop=el("div","drop"),mark=append(el("div","brand-mark"),icon("storage"));append(drop,mark,el("h1","","See where your storage goes."),el("p","","Import a scan to explore your disk or restore your local history."),button("Import JSON",()=>$("fileInput").click(),"button primary","upload"),el("span","small muted","Drop one or more reports here · "+historyStatus()));content.append(append(el("div","empty-screen"),drop));return}const r=current(),d=r.data;$("activeLabel").textContent=r.name;$("reportMeta").textContent=dateLabel(d.timestamp_utc)+" · "+d.scope.profile+" · "+(d.performance.engine||"python");$("reportMeta").title=r.name+" · "+d.timestamp_utc;const sel=$("reportSelect");sel.replaceChildren(...chronological().map(({r,i})=>option(i,dateLabel(r.data.timestamp_utc)+" · "+r.data.scope.profile)));sel.value=active;sel.classList.remove("hidden");if(!Object.values(r.checks).every(Boolean))content.append(banner("Some report totals do not reconcile. Review the accounting checks before using the figures."));const pages={live:livePage,overview,explorer,apps,files,fileBrowser,duplicates,insights,cleanup,performance,compare,history,powerView};pages[section]();}
 document.addEventListener("dragover",e=>{if([...e.dataTransfer.types].includes("Files")){e.preventDefault();document.querySelector(".drop")?.classList.add("drag")}});document.addEventListener("dragleave",()=>document.querySelector(".drop")?.classList.remove("drag"));document.addEventListener("drop",e=>{if(e.dataTransfer.files.length){e.preventDefault();document.querySelector(".drop")?.classList.remove("drag");loadFiles([...e.dataTransfer.files])}});
@@ -544,13 +576,13 @@ function cleanup(){
  content.append(c,banner("A cache classification is a heuristic. Some cache-named folders contain app resources or offline content. Use supported app cleanup controls and verify backups; actual reclaimed bytes may differ."));draw()
 }
 function svg(tag,attrs={},text=null){const x=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))x.setAttribute(k,String(v));if(text!==null)x.textContent=text;return x}
-function signalChart(samples,key,formatter,dateAxis=false){
+function signalChart(samples,key,formatter,dateAxis=false,gapSeconds=null){
  const rows=samples.filter(x=>isNum(x.time)&&isNum(x[key]));if(!rows.length)return empty("No readings yet","Waiting for a valid measurement.");
  const w=800,h=215,ml=85,mr=22,mt=18,mb=33,lo=Math.min(...rows.map(x=>x[key])),hi=Math.max(...rows.map(x=>x[key])),pad=Math.max((hi-lo)*.12, Math.abs(hi)*.005,.0001),ymin=lo-pad,ymax=hi+pad,t0=rows[0].time,t1=rows.at(-1).time;
  const xx=(t,i)=>ml+(t1>t0?(t-t0)/(t1-t0):rows.length===1?.5:i/(rows.length-1))*(w-ml-mr),yy=v=>mt+(ymax-v)/(ymax-ymin)*(h-mt-mb);
  const chart=svg("svg",{viewBox:"0 0 "+w+" "+h,class:"chart",role:"img","aria-label":key});
  for(let i=0;i<4;i++){const v=ymin+(ymax-ymin)*(1-i/3),y=yy(v);chart.append(svg("line",{x1:ml,x2:w-mr,y1:y,y2:y,class:"gridline"}),svg("text",{x:ml-8,y:y+4,"text-anchor":"end"},formatter(v)))}
- const points=rows.map((r,i)=>[xx(r.time,i),yy(r[key])]);if(points.length>1)chart.append(svg("path",{d:points.map((p,i)=>(i?"L":"M")+p[0].toFixed(2)+" "+p[1].toFixed(2)).join(" "),class:"series"}));
+ const points=rows.map((r,i)=>[xx(r.time,i),yy(r[key])]);if(points.length>1)chart.append(svg("path",{d:points.map((p,i)=>(i&&(!gapSeconds||(rows[i].session===rows[i-1].session&&(rows[i].time-rows[i-1].time)<=gapSeconds*1000))?"L":"M")+p[0].toFixed(2)+" "+p[1].toFixed(2)).join(" "),class:"series"}));
  for(const [i,p] of points.entries()){const dot=svg("circle",{cx:p[0],cy:p[1],r:3,class:"point"});dot.append(svg("title",{},dateLabel(new Date(rows[i].time).toISOString())+" · "+formatter(rows[i][key])));chart.append(dot)}
  for(const i of [...new Set([0,Math.floor((rows.length-1)/2),rows.length-1])]){const dt=new Date(rows[i].time);chart.append(svg("text",{x:points[i][0],y:h-9,"text-anchor":i===0?"start":i===rows.length-1?"end":"middle"},dateAxis?dt.toLocaleDateString(undefined,{month:"short",day:"numeric"}):dt.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit",second:"2-digit"})))}
  return chart
@@ -632,7 +664,74 @@ function periodHistory(d){
  c.append(el("p","small muted","*30-day equivalent rate over the actual interval, not a measured monthly total. Uses matching scan scope and capacity, assuming the same Mac; battery replacement or missing readings can make changes unavailable."));return c;
 }
 let historyMetric="free";
+let historyView="snapshots",checkpointOffset=0,checkpointSeq=0,telemetryHours=1,telemetryMetric="system_load_watts",telemetrySeq=0,telemetryBusy=false,telemetryHost=null;
+const readingMetrics=[
+ ["free_bytes","Available SSD space",fmtGB],["system_load_watts","System load · watts",x=>x.toFixed(2)+" W"],["system_input_watts","System power input",x=>x.toFixed(2)+" W"],["battery_power_watts","Battery charging / discharging power",x=>x.toFixed(2)+" W"],["adapter_efficiency_loss_watts","Adapter loss",x=>x.toFixed(2)+" W"],["charge_percent","Battery percentage",x=>x.toFixed(1)+"%"],["maximum_capacity_percent","Maximum battery capacity",x=>x.toFixed(1)+"%"],["cycle_count","Battery cycles",x=>x.toFixed(1)],["load_average_1","Load average · 1 min",x=>x.toFixed(2)],["load_average_5","Load average · 5 min",x=>x.toFixed(2)],["load_average_15","Load average · 15 min",x=>x.toFixed(2)],["battery_voltage_mv","Battery voltage",x=>x.toFixed(0)+" mV"],["live_index_bytes","Live scan index allocation",fmt]
+ ];
+function downloadJSON(data,name){try{const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"}),url=URL.createObjectURL(blob),a=el("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000)}catch(e){toast("Export failed.")}}
 function history(){
+ if(localMode){const tabs=el("div","history-tabs");for(const [key,label] of [["snapshots","Full snapshots"],["checkpoints","Checkpoints"],["telemetry","Recorded readings"]])tabs.append(button(label,()=>{historyView=key;render()},historyView===key?"button primary":"button"));content.append(tabs)}
+ if(!localMode||historyView==="snapshots")snapshotHistory();else if(historyView==="checkpoints")checkpointHistory();else telemetryHistory()
+}
+function checkpointValues(item){
+ const x=item.data||{},r=[];const put=(key,label,section,value,fn=fmt)=>{if(x[section])r.push({key,label,section,value,fn})};
+ put("free","Available SSD space","storage",x.storage?.available_bytes,fmtGB);
+ put("total","Volume capacity","storage",x.storage?.total_bytes,fmtGB);
+ put("cycles","Battery cycles","power",x.power?.available===false?null:x.power?.cycle_count,int);
+ put("health","Battery maximum capacity","power",x.power?.available===false?null:x.power?.maximum_capacity_percent,v=>v.toFixed(1)+"%");
+ put("charge","Battery charge","power",x.power?.available===false?null:x.power?.charge_percent,v=>v.toFixed(1)+"%");
+ for(const [k,label] of [["system_load_watts","System load"],["system_input_watts","System input"],["battery_power_watts","Battery power"],["adapter_efficiency_loss_watts","Adapter loss"]])put(k,label,"power",x.power?.available===false?null:x.power?.[k],v=>v.toFixed(2)+" W");
+ for(let i=0;i<3;i++)put("load"+i,["1","5","15"][i]+"-minute load average","system",x.system?.load_average?.[i],v=>v.toFixed(2));
+ for(const sec of ["folder","live"]){put(sec+"allocation","Allocated · "+(sec==="folder"?"folder":"live scan"),sec,x[sec]?.allocated_bytes);put(sec+"logical","Logical · "+(sec==="folder"?"folder":"live scan"),sec,x[sec]?.logical_bytes);put(sec+"files","Files · "+(sec==="folder"?"folder":"live scan"),sec,x[sec]?.files,int)}
+ return r
+}
+function checkpointDiff(a,b){
+ const left=new Map(checkpointValues(a).map(x=>[x.key,x])),right=new Map(checkpointValues(b).map(x=>[x.key,x])),rows=[];
+ for(const key of new Set([...left.keys(),...right.keys()])){
+ const p=left.get(key),q=right.get(key),v=p||q,kind=v.section;
+ const same=kind==="folder"||kind==="live"?a.data?.[kind]?.path===b.data?.[kind]?.path:kind==="storage"?isNum(a.data?.storage?.total_bytes)&&a.data.storage.total_bytes===b.data?.storage?.total_bytes:true;
+ const delta=same&&p&&q&&isNum(p.value)&&isNum(q.value)?q.value-p.value:null;
+ rows.push({label:v.label,before:isNum(p?.value)?v.fn(p.value):"Not recorded",after:isNum(q?.value)?v.fn(q.value):"Not recorded",delta:isNum(delta)?signed(delta,key==="health"||key==="charge"?n=>n.toFixed(1)+" pp":v.fn):"—"})
+ }
+ return rows
+}
+async function viewCheckpoint(id){
+ const d=await localRequest("checkpoints/"+id);priorFocus=document.activeElement;const n=$("drawerContent");n.replaceChildren(el("h2","",d.label||"Checkpoint"),el("p","small muted",dateLabel(d.timestamp_utc)+" · "+d.sections.join(", ")),button("Export checkpoint JSON",()=>downloadJSON(d,"checkpoint-"+d.id+".json"),"button primary"));
+ for(const m of checkpointValues(d))n.append(row(m.label,isNum(m.value)?m.fn(m.value):"Unavailable"));
+ for(const [key,v] of Object.entries(d.data)){n.append(el("h3","",key==="live"?"Live observation":key[0].toUpperCase()+key.slice(1)+" observation"),el("p","small muted",dateLabel(v.timestamp_utc)));if(v.path)n.append(row("Scope",nicePath(v.path)),row("Access errors / skipped mounts",int(v.errors)+" / "+int(v.skipped_mounts)));if(v.reason)n.append(banner(v.reason));if(key==="processes"){n.append(row("Observed apps",int(v.apps?.length)),row("Observed processes",int(v.processes?.length)));if(v.thermal?.warnings?.length)n.append(el("p","small muted",v.thermal.warnings.join(" · ")));if(v.apps?.length)n.append(table([{label:"App"},{label:"RSS",num:true},{label:"CPU",num:true},{label:"Power score",num:true}],v.apps.slice(0,20).map(a=>[a.name,fmt(a.rss_bytes),pct(a.cpu_percent),isNum(a.power_score)?a.power_score.toFixed(1):"—"])));n.append(el("p","small muted",v.note||"Process power scores are relative, not watts."))}if(v.largest_files?.length)n.append(table([{label:"Largest paths"},{label:"Allocated",num:true}],v.largest_files.map(x=>[pathCell(x.path),fmt(x.allocated_bytes)])));if(v.comparison)n.append(changeTable(v.comparison,"Saved live comparison"))}
+ n.append(el("p","small muted",d.note));$("drawer").classList.add("open");$("overlay").classList.add("open");$("closeDrawer").focus()
+}
+function checkpointHistory(){
+ content.append(header("Checkpoints","Selectively saved diagnostic measurements.",canSaveCheckpoint?button("Save data",()=>showSavePanel(),"button primary"):null));
+ if(!canSaveCheckpoint){content.append(empty("Checkpoint storage unavailable",diagnosticError||"Open the latest local launcher."));return}
+ const host=el("div");content.append(host);const seq=++checkpointSeq;host.append(el("p","muted","Loading checkpoints…"));
+ localRequest("checkpoints?offset="+checkpointOffset).then(d=>{
+ if(section!=="history"||historyView!=="checkpoints"||seq!==checkpointSeq)return;
+ host.replaceChildren();const items=d.items||[];
+ if(!items.length){host.append(empty("No saved checkpoints","Save selected data from any page."));return}
+ if(items.length>=2){const comp=card("Compare checkpoints","Compare only measurements present in both records; folder comparisons require the same path. Missing metrics are not zero."),result=el("div");let before=items[1].id,after=items[0].id;const opts=items.map(x=>[x.id,(x.label?x.label+" · ":"")+dateLabel(x.timestamp_utc)]);
+ const draw=()=>{const a=items.find(x=>x.id===before),b=items.find(x=>x.id===after);if(!a||!b)return;result.replaceChildren(table([{label:"Measurement"},{label:"Before"},{label:"After"},{label:"Change",num:true}],checkpointDiff(a,b).map(x=>[x.label,x.before,x.after,x.delta])));for(const kind of ["folder","live"]){const av=a.data?.[kind],bv=b.data?.[kind];if(av||bv)result.append(el("p","small muted",(kind==="folder"?"Folder":"Live scope")+": "+(av?.path||"Not recorded")+" → "+(bv?.path||"Not recorded")+". Access errors: "+int(av?.errors)+" → "+int(bv?.errors)+". Observed totals only."))}};
+ comp.append(append(el("div","toolbar"),el("span","small muted","Before"),select(opts,before,v=>{before=v;draw()},"Before checkpoint"),el("span","small muted","After"),select(opts,after,v=>{after=v;draw()},"After checkpoint")),result);draw();host.append(comp)}
+ const list=card("Saved checkpoints",int(d.total)+" in local storage");list.append(table([{label:"Checkpoint"},{label:"Measurements"},{label:"SSD available",num:true},{label:""}],items.map(x=>[pathCell(x.timestamp_utc,x.label||dateLabel(x.timestamp_utc)),x.sections.join(" · "),fmtGB(x.data?.storage?.available_bytes),button("View / export",()=>viewCheckpoint(x.id).catch(e=>toast(e.message)),"button text")])));const prev=button("Newer",()=>{checkpointOffset=Math.max(0,checkpointOffset-d.limit);render()}),next=button("Older",()=>{checkpointOffset+=d.limit;render()});prev.disabled=!checkpointOffset;next.disabled=checkpointOffset+items.length>=d.total;list.append(append(el("div","toolbar"),prev,next));host.append(list)
+ }).catch(e=>{if(seq===checkpointSeq)host.replaceChildren(banner(e.message||"Could not read checkpoints."))})
+}
+function telemetryHistory(){
+ content.append(header("Recorded readings","Persistent lightweight telemetry, separate from file snapshots."));
+ if(!canRecordTelemetry){content.append(empty("Recording unavailable",diagnosticError||"Run the latest local launcher."));return}
+ telemetryHost=el("div");content.append(append(el("div","toolbar"),select([[1,"Last hour"],[6,"Last 6 hours"],[24,"Last 24 hours"],[168,"Last 7 days"],[720,"Last 30 days"]],String(telemetryHours),v=>{telemetryHours=Number(v);render()},"Time range"),select(readingMetrics.map(x=>[x[0],x[1]]),telemetryMetric,v=>{telemetryMetric=v;render()},"Recorded metric"),button("Export chart JSON",async()=>{try{downloadJSON(await localRequest("telemetry?hours="+telemetryHours),"telemetry-chart-"+telemetryHours+"h.json")}catch(e){toast(e.message)}}),button("Export raw JSON",async()=>{try{const hours=Math.min(telemetryHours,24);downloadJSON(await localRequest("telemetry/export?hours="+hours),"telemetry-last-"+hours+"h.json")}catch(e){toast(e.message)}})),el("p","small muted","Raw export includes all collected metrics for up to 24 hours. Missing intervals are not interpolated."),telemetryHost);refreshTelemetry(true)
+}
+async function refreshTelemetry(force=false){
+ if(!localMode||section!=="history"||historyView!=="telemetry"||!canRecordTelemetry||document.hidden||(!force&&telemetryBusy))return;
+ const seq=++telemetrySeq,host=telemetryHost,hours=telemetryHours;
+ telemetryBusy=true;try{const d=await localRequest("telemetry?hours="+hours);if(seq!==telemetrySeq||section!=="history"||historyView!=="telemetry"||host!==telemetryHost)return;
+ const t=d.status,metric=readingMetrics.find(x=>x[0]===telemetryMetric)||readingMetrics[0],points=d.points.map(x=>({...x,time:x.ts*1000})),valid=points.filter(x=>isNum(x[metric[0]])),last=valid.at(-1);
+ const control=button(t.enabled?"Pause recording":"Resume recording",async()=>{control.disabled=true;try{await localRequest("telemetry/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!t.enabled})});refreshTelemetry(true)}catch(e){toast(e.message);control.disabled=false}});control.disabled=!t.can_control;
+ const c=card("Recorder",t.recording?"Recording while Storage Atlas runs":"Not recording",row("Latest saved reading",t.last_sample_utc?dateLabel(t.last_sample_utc):"—"),row("Database size",fmt(t.database_bytes)),row("Samples in selected period",int(d.samples)),row("Sampling interval",t.interval_seconds+" s"),control);if(t.error)c.append(banner(t.error));
+ const chart=card(metric[1],"Bucket averages · "+d.bucket_seconds+"s · gaps show time without recorded samples.",row("Latest bucket",last?metric[2](last[metric[0]]):"Unavailable"),signalChart(points,metric[0],metric[2],hours>=24,d.bucket_seconds*3));
+ host.replaceChildren(c,chart,el("p","small muted","No full disk traversal is performed by the recorder. Closing the launcher stops recording; pause persists across restarts. Data is private and retained until you choose to manage it."))
+ }catch(e){if(seq===telemetrySeq&&host===telemetryHost)host.replaceChildren(banner(e.message||"Recorded readings unavailable."))}finally{if(seq===telemetrySeq)telemetryBusy=false}
+}
+function snapshotHistory(){
  content.append(header("Scan history",null,button("Import",()=>$("fileInput").click(),"button primary","upload"),button("Export history",exportHistory,"button","download")));
  const actions=el("div","history-actions");const toggle=button(remember?"Pause saving":"Resume saving",toggleRemember);toggle.disabled=historyState!=="ready";const clear=button("Forget all",clearHistory);clear.disabled=!reports.length;if(!localMode)append(actions,toggle,clear);else actions.append(button("Refresh saved scans",()=>syncLocalReports(true)));const dot=el("span","dot"+(historyState==="ready"&&remember?"":" off"));
  content.append(append(el("div","local-status"),dot,el("span","",historyStatus()),el("span","dim",(localMode?reports.length+" loaded · "+localTotal+" on disk (latest 30 / 100 MiB in view)":reports.length+" of "+MAX_REPORTS+" reports · "+fmt(reports.reduce((n,r)=>n+r.bytes,0),1)+" of 100 MiB")),actions));
@@ -649,7 +748,7 @@ function history(){
   const alloc=append(el("div","history-metric"),el("span","","Scanned allocation"),el("strong","",fmt(rr.data.summary.allocated_bytes)),el("span",changeClass(delta,false),isNum(delta)?deltaLabel(delta):"—"));
   const buttons=el("div","history-actions");const view=button(i===active?"Viewing":"View",()=>{switchReport(i);go("overview")});view.disabled=i===active;const comp=button("Compare",()=>{active=i;baseline=j;resetReport();go("compare")});comp.disabled=j<0;append(buttons,view,comp,localMode?null:button("Forget",()=>forgetReport(i),"button text"));tl.append(append(el("div","history-row"),name,avail,alloc,buttons));
  }
- list.append(tl);content.append(list,el("p","small muted",(localMode?"Reports stay in your selected folder. No automatic snapshots. Live readings run only while viewing Live.":"History is local to this browser and file origin. Export an archive for portability or if durable storage is unavailable. Forgetting a snapshot never deletes your source JSON or audited files.")));
+ list.append(tl);content.append(list,el("p","small muted",(localMode?"Reports stay in your selected folder. No automatic snapshots. File scans run only in Live. Lightweight telemetry has its own recording control.":"History is local to this browser and file origin. Export an archive for portability or if durable storage is unavailable. Forgetting a snapshot never deletes your source JSON or audited files.")));
 }
 function deltaText(v,fmtfn=fmt){return !isNum(v)?"—":(v>0?"+":"")+fmtfn(v)}
 function diffRows(a,b,key,zeroMissing=false){
@@ -679,8 +778,8 @@ function compare(){
 render();
 const historyReady=restoreHistory();
 // No background scans. Poll only the visible Live view or an explicitly requested snapshot.
-if(localMode){setInterval(()=>{refreshLive();checkSnapshot();refreshDuplicates();refreshRuntime()},5000);setInterval(()=>{if(!document.hidden)syncLocalReports()},15000);}
-document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshLive();checkSnapshot();refreshDuplicates();refreshRuntime()}});
+if(localMode){setInterval(()=>{refreshLive();checkSnapshot();refreshDuplicates();refreshRuntime()},5000);setInterval(()=>{if(!document.hidden){syncLocalReports();refreshTelemetry()}},15000);}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshLive();checkSnapshot();refreshDuplicates();refreshRuntime();refreshTelemetry()}});
 })();
 </script>
 </body>

@@ -88,7 +88,7 @@ class V6(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError):urllib.request.urlopen(origin+"/api/files/"+key)
             with self.assertRaises(urllib.error.HTTPError):urllib.request.urlopen(url+"api/power")
             with urllib.request.urlopen(url+"api/capabilities") as r:
-                caps=json.load(r);self.assertFalse(caps["trash"]);self.assertEqual(caps["api_version"],8)
+                caps=json.load(r);self.assertFalse(caps["trash"]);self.assertEqual(caps["api_version"],9)
             with urllib.request.urlopen(url+"api/live") as r:self.assertIn("volume",json.load(r))
             with urllib.request.urlopen(url+"api/reports") as r:self.assertIn("measurement",json.load(r)["reports"][0])
             post=lambda endpoint,body,headers:urllib.request.Request(url+endpoint+"/"+key,data=json.dumps(body).encode(),headers=headers)
