@@ -100,12 +100,12 @@ function legend(items,total){const l=el("div","legend");for(const x of items){co
 function donut(items,val,label){const d=el("div","donut"),total=items.reduce((s,x)=>s+Math.max(0,x.value),0);let at=0;const stops=[];for(const x of items){if(x.value<=0)continue;let end=at+x.value/Math.max(1,total)*100;stops.push(x.color+" "+at+"% "+end+"%");at=end}d.style.background=stops.length?"conic-gradient("+stops.join(",")+")":"var(--elev)";return append(d,append(el("div","donut-hole"),el("strong","number",val),el("span","",label)))}
 function toast(text){const n=$("toast");n.textContent=text;n.classList.add("show");clearTimeout(toast.timer);toast.timer=setTimeout(()=>n.classList.remove("show"),4000)}
 let reports=[],active=0,section="overview",selectedNode="",expanded=new Set(),explorerMode="treemap",foldersQuery="",unit="allocated_bytes",appQuery="",selectedApp="",cleanupFilter="all",cleanupQuery="",rankKey="files_allocated",rankQuery="",perfMetric="entries_per_second",baseline=-1,priorFocus=null;
-const menuGroups=[["Analyze",[["overview","Dashboard","overview"],["live","Live changes","activity"],["explorer","Explorer","folder"],["apps","Applications","apps"],["fileBrowser","File browser","file"],["files","Rankings","file"],["insights","File insights","folder"],["cleanup","Cleanup advisor","broom"]]],["Snapshots",[["history","History","history"],["powerView","Power view","activity"],["compare","Compare scans","compare"],["performance","Performance","activity"]]]];
+const menuGroups=[["Analyze",[["overview","Dashboard","overview"],["live","Live changes","activity"],["explorer","Explorer","folder"],["apps","Applications","apps"],["fileBrowser","File browser","file"],["duplicates","Duplicates","file"],["files","Rankings","file"],["insights","File insights","folder"],["cleanup","Cleanup advisor","broom"]]],["Snapshots",[["history","History","history"],["powerView","Power view","activity"],["compare","Compare scans","compare"],["performance","Performance","activity"]]]];
 const menus=menuGroups.flatMap(x=>x[1]);
 const localMode=typeof location!=="undefined"&&location.protocol==="http:"&&location.hostname==="127.0.0.1"&&/^\/[A-Za-z0-9_-]{24,}\/$/.test(location.pathname);
 let allMeasurements=[];
 let localSync=false,localTotal=0,localSeen=new Set(),livePower=null,powerLoading=false,powerTrace=[],powerMode="snapshot";
-async function localRequest(path,options){const r=await fetch("api/"+path,{cache:"no-store",...options});if(!r.ok)throw Error("Local data unavailable");return r.json()}
+async function localRequest(path,options){const r=await fetch("api/"+path,{cache:"no-store",...options});if(!r.ok){let message="Local data unavailable";try{message=(await r.json()).error||message}catch{}throw Error(message)}return r.json()}
 async function syncLocalReports(initial=false){
  if(localSync||saving)return;
  localSync=true;
@@ -140,17 +140,17 @@ async function refreshPower(){
 }
 let liveReading=null,liveBaseline=null,liveBusy=false,liveError="",liveBody=null,jobPending=false,jobChecking=false,canSaveSnapshot=false;
 const signed=(v,fn=fmt)=>isNum(v)?(v>0?"+":"")+fn(v):"—";
-let watchPath="",watchReset=false,watchGeneration=0;
+let watchPath="disk",watchReset=false,watchRefresh=false,watchGeneration=0,liveTrace=[],watchTrace=[],jobTrace=[],jobStatus="idle";
 function changeWatch(path){
- watchPath=path;watchReset=!!path;watchGeneration++;liveReading=null;liveBaseline=null;liveError="";drawLive();refreshLive();
+ watchPath=path||"disk";watchReset=true;watchRefresh=false;watchGeneration++;liveReading=null;liveBaseline=null;liveTrace=[];watchTrace=[];liveError="";drawLive();refreshLive();
 }
 function livePage(){
- content.append(header("Live changes","Observe any folder before and after a change.",button("Reset baseline",()=>changeWatch(watchPath))));
+ content.append(header("Live changes","Current disk space and observed file changes",button("Reset baseline",()=>changeWatch(watchPath))));
  if(!localMode){content.append(empty("Local server required","Open your Storage Atlas launcher."));return}
- const picker=el("input");picker.type="text";picker.placeholder="~/Downloads or any folder in your home";picker.value=watchPath;picker.setAttribute("aria-label","Folder path");
- const presets=[["","Choose a folder"],["~/Desktop","Desktop"],["~/Downloads","Downloads"],["~/Documents","Documents"],["~/Movies","Movies"],["~/Pictures","Pictures"],["~/Library/Application Support","Application data"],["~/Library/Caches","Caches"],["~/.ollama/models","Ollama models"]];
- const controls=el("div","watch-controls");append(controls,select(presets,"",v=>{if(v)picker.value=v},"Folder presets"),picker,button("Start watching",()=>{const p=picker.value.trim();if(p)changeWatch(p)},"button primary"),button("Stop watching",()=>{picker.value="";changeWatch("")}));
- content.append(controls,el("p","small muted","No folder is scanned until you select one. Disk free space and battery update independently. Folder tracking is bounded and temporary."));
+ const picker=el("input");picker.type="text";picker.placeholder="Optional folder path";picker.value=watchPath==="disk"||watchPath==="home"?"":watchPath;picker.setAttribute("aria-label","Optional folder path");
+ const choice=select([["disk","Entire internal disk"],["home","Home folder"],["custom","Custom folder"]],watchPath==="disk"||watchPath==="home"?watchPath:"custom",v=>{picker.disabled=v!=="custom";if(v!=="custom")changeWatch(v)},"Live scan scope");picker.disabled=watchPath==="disk"||watchPath==="home";
+ const controls=el("div","watch-controls");append(controls,choice,picker,button("Watch folder",()=>{const p=picker.value.trim();if(p){choice.value="custom";picker.disabled=false;changeWatch(p)}}),button("Refresh file scan",()=>{watchRefresh=true;refreshLive()},"button primary"));
+ content.append(controls,el("p","small muted","Default: entire internal Data volume. Space and power refresh every 5s; file metadata is scanned in the background, with a 30s cooldown between passes. No permanent snapshots are saved."));
  liveBody=el("div","live-body");content.append(liveBody);drawLive();refreshLive();
 }
 function drawLive(){
@@ -159,39 +159,45 @@ function drawLive(){
  const v=liveReading.volume,b=liveReading.power||{},m=liveReading.watch,base=liveBaseline;
  const fd=isNum(v.available_bytes)&&isNum(base?.volume?.available_bytes)?v.available_bytes-base.volume.available_bytes:null;
  const val=(x,u="")=>isNum(x)?Number(x.toFixed(2))+u:"—";
- const hero=append(el("div","overview-hero"),el("div","hero-label","Available volume space"),el("div","hero-number",fmtGB(v.available_bytes)),el("p","hero-note",signed(fd,fmtGB)+" since baseline · actual usable volume space"));
- const battery=card("Battery now",null,row("Charge",val(b.charge_percent,"%")),row("Cycle count",val(b.cycle_count)),row("Maximum capacity",val(b.maximum_capacity_percent,"%")),row("System load",val(b.system_load_watts," W")),row("Battery power",val(b.battery_power_watts," W")),row("Charging",b.charging===true?"Charging":b.charging===false?"Not charging":"Unavailable"));
- let folder;
- if(!watchPath)folder=card("Folder comparison",null,empty("No folder selected","Choose any folder above to record a before-and-after baseline."));
- else if(!m?.available)folder=card("Folder comparison",watchPath,banner(m?.reason||"Folder unavailable"));
+ const hero=append(el("div","overview-hero"),el("div","hero-label","Available volume space · live"),el("div","hero-number",fmtGB(v.available_bytes)),el("p","hero-note",signed(fd,fmtGB)+" since baseline · actual usable volume space"));
+ const charts=grid("two",card("Disk free space","Current session · every 5s",signalChart(liveTrace,"free",fmtGB)),card("System power","Controller-reported system load",signalChart(liveTrace,"watts",x=>x.toFixed(1)+" W")));
+ const battery=card("Battery now",null,row("Charge",val(b.charge_percent,"%")),row("Cycle count",val(b.cycle_count)),row("Maximum capacity",val(b.maximum_capacity_percent,"%")),row("System load",val(b.system_load_watts," W")),row("Battery power",val(b.battery_power_watts," W")));
+ const scanner=card("File activity",m?.path||watchPath);
+ if(!m?.available)scanner.append(banner(m?.reason||"File scan unavailable. Check Full Disk Access for Terminal."));
  else{
- const c=m.comparison,partial=m.truncated||m.errors||m.skipped_mounts;
- folder=card("Watching folder",m.path,row("Allocated",fmt(m.allocated_bytes)),row("Logical",fmt(m.logical_bytes)),row("Files",int(m.files)),row("Allocated change",signed(c?.allocated_delta)),row("Logical change",signed(c?.logical_delta)),row("Status",partial?"Partial — no reliable comparison":m.missing?"Folder absent":"Complete sample"),row("Sample",dateLabel(m.timestamp_utc)));
- if(partial)folder.append(banner("Folder limit, access error or another mounted volume. Select a smaller folder for reliable changes."));
- if(c){folder.append(row("Baseline",dateLabel(c.baseline_utc)),row("Added / removed / modified",c.counts.added+" / "+c.counts.removed+" / "+c.counts.modified));if(c.changes.length)folder.append(table([{label:"Changed path"},{label:"Change"},{label:"Allocated delta",num:true}],c.changes.map(v=>[v.path,v.kind,signed(v.allocated_delta)])))}
- else if(!partial)folder.append(el("p","small muted","Waiting for a complete baseline."));
+ const r=m.result,p=m.progress,c=r?.comparison;
+ scanner.append(row("Temporary index allocation",fmt(v.live_index_allocated_bytes)),row("Status",m.state==="scanning"?"Scanning accessible metadata…":m.state==="error"?"Scan failed":"Next scan in "+(m.next_scan_seconds??0)+"s"));
+ if(m.reason)scanner.append(banner(m.reason));
+ if(p){scanner.append(row("Entries visited",int(p.entries)),row("Elapsed",sec(p.elapsed_seconds)),row("Processing rate",int(p.entries_per_second)+"/s"),row("Access errors",int(p.errors)),signalChart(watchTrace,"entries",int))}
+ if(r){scanner.append(row("Last completed pass",dateLabel(r.timestamp_utc)),row("Observed files",int(r.files)),row("Observed allocation",fmt(r.allocated_bytes)),row("Access errors / mount skips",int(r.errors)+" / "+int(r.skipped_mounts)))}
+ if(c)scanner.append(row("Observed allocation change",signed(c.allocated_delta)),row("Observed logical change",signed(c.logical_delta)),row("Only now / only before / modified",int(c.counts.only_after)+" / "+int(c.counts.only_before)+" / "+int(c.counts.changed)));
+ else scanner.append(el("p","small muted",r?"Baseline recorded. The next finished pass shows changes.":"Building the initial baseline. No estimate of completion percentage."));
  }
- const status=el("p","small muted",liveError?liveError+" · stale readings":"Last sample "+dateLabel(liveReading.timestamp_utc)+" · disk refresh 5s; folder refresh at most every 10s. No automatic snapshots.");
- liveBody.replaceChildren(hero,grid("two",folder,battery),status);
+ liveBody.replaceChildren(hero,charts,grid("two",scanner,battery));
+ if(m?.result?.comparison){const c=m.result.comparison;liveBody.append(changeTable(c,"Changes since baseline",true))}
+ liveBody.append(el("p","small muted",liveError?liveError+" · stale readings":"Last sample "+dateLabel(liveReading.timestamp_utc)+" · readings update only while this view is visible. File differences are observed metadata, not proof of deletion; inaccessible paths, shared blocks, system writes and Trash can affect totals. Report and live scratch files excluded from attribution; they still occupy SSD space."));
 }
 async function refreshLive(){
  if(!localMode||section!=="live"||document.hidden||liveBusy)return;
- const generation=watchGeneration,reset=watchReset,path=watchPath;
- liveBusy=true;try{const x=await localRequest("live"+(path?"?watch="+encodeURIComponent(path)+(reset?"&reset=1":""):""));if(generation===watchGeneration&&x?.volume&&x?.power){watchReset=false;liveReading=x;if(!liveBaseline)liveBaseline=x;liveError="";drawLive()}}catch(e){if(generation===watchGeneration){liveError="Live data unavailable";drawLive()}}finally{liveBusy=false;if(generation!==watchGeneration)refreshLive()}
+ const generation=watchGeneration,reset=watchReset,refresh=watchRefresh,path=watchPath;
+ liveBusy=true;try{const x=await localRequest("live?watch="+encodeURIComponent(path)+(reset?"&reset=1":"")+(refresh?"&refresh=1":""));if(generation===watchGeneration&&x?.volume&&x?.power){watchReset=false;watchRefresh=false;liveReading=x;if(!liveBaseline)liveBaseline=x;liveError="";
+ const time=Date.parse(x.timestamp_utc);if(Number.isFinite(time)&&liveTrace.at(-1)?.time!==time){liveTrace.push({time,free:x.volume.available_bytes,watts:x.power.system_load_watts});if(liveTrace.length>180)liveTrace.shift()}
+ const p=x.watch?.progress;if(p){if(watchTrace.length&&watchTrace.at(-1).elapsed>p.elapsed_seconds)watchTrace=[];watchTrace.push({time,elapsed:p.elapsed_seconds,entries:p.entries});if(watchTrace.length>180)watchTrace.shift()}else watchTrace=[];
+ drawLive()}}catch(e){if(generation===watchGeneration){liveError="Live data unavailable: "+e.message;drawLive()}}finally{liveBusy=false;if(generation!==watchGeneration)refreshLive()}
 }
 function snapshotButtonState(){const b=$("saveSnapshotBtn");b.disabled=jobPending||!canSaveSnapshot;b.textContent=jobPending?"Saving…":"Save snapshot"}
 async function startSnapshot(){
  if(!canSaveSnapshot||jobPending)return;
  if(!confirm("Save a full storage and battery snapshot? Terminal will open and may request your administrator password. Nothing is deleted."))return;
- jobPending=true;snapshotButtonState();
+ jobPending=true;jobTrace=[];jobStatus="running";snapshotButtonState();
  try{await localRequest("snapshot",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirm:"SAVE SNAPSHOT"})});toast("Confirm sudo in the Terminal window. The report will be added when the scan finishes.")}
  catch(e){jobPending=false;snapshotButtonState();toast("Could not start Terminal. Check macOS Automation permission, or run the existing snapshot command.")}
 }
 async function checkSnapshot(){
  if(!localMode||!jobPending||jobChecking||document.hidden)return;
- jobChecking=true;try{const x=await localRequest("snapshot-status");if(x.state==="completed"||x.state==="failed"){jobPending=false;snapshotButtonState();if(x.state==="completed"){await syncLocalReports(true);toast("Snapshot saved to your report folder.")}else toast("Scan failed; check the Terminal output.")}}catch(e){}finally{jobChecking=false}
+ jobChecking=true;try{const x=await localRequest("snapshot-status");jobStatus=x.state;jobTrace=x.progress?.samples||jobTrace;if(section==="performance")render();if(x.state==="completed"||x.state==="failed"){jobPending=false;snapshotButtonState();if(x.state==="completed"){await syncLocalReports(true);toast("Snapshot saved to your report folder.")}else toast("Scan failed; check the Terminal output.")}}catch(e){}finally{jobChecking=false}
 }
-if(localMode){localRequest("capabilities").then(c=>{canSaveSnapshot=!!c?.snapshot;if(canSaveSnapshot){$("saveSnapshotBtn").classList.remove("hidden");snapshotButtonState();localRequest("snapshot-status").then(x=>{jobPending=x.state==="running";snapshotButtonState()}).catch(()=>{})}}).catch(()=>{})}
+if(localMode){localRequest("capabilities").then(c=>{canSaveSnapshot=!!c?.snapshot;if(canSaveSnapshot){$("saveSnapshotBtn").classList.remove("hidden");snapshotButtonState();localRequest("snapshot-status").then(x=>{jobPending=x.state==="running";jobStatus=x.state;jobTrace=x.progress?.samples||[];snapshotButtonState()}).catch(()=>{})}}).catch(()=>{})}
 const ageOrder=["0–30 days","30–90 days","90–365 days","365+ days","Future / unknown"];
 let insightScope="all",insightQuery="";
 function insights(){
@@ -213,10 +219,18 @@ function insights(){
  ext.append(search(insightQuery,v=>{insightQuery=v;draw()},"Search extensions…"),host);draw();content.append(ext);
  const old=card("Large older personal files","Modified 365+ days ago; review before moving or deleting.");old.style.marginTop="24px";old.append(table([{label:"Path"},{label:"Allocated",num:true},{label:"Logical",num:true}],(source.old_personal_files||[]).map(x=>[pathCell(x.path),fmt(x.allocated_bytes),fmt(x.logical_bytes)]),i=>inspectFile(source.old_personal_files[i])));content.append(old);
 }
+function batteryTrends(){
+ const samples=(allMeasurements.length?allMeasurements:reports.map(x=>reportMeasurement(x.data))).filter(x=>Number.isFinite(Date.parse(x.timestamp_utc))).sort((a,b)=>Date.parse(a.timestamp_utc)-Date.parse(b.timestamp_utc));
+ const series=samples.map(x=>({time:Date.parse(x.timestamp_utc),health:x.health,cycles:x.cycles})),health=series.filter(x=>isNum(x.health)),cycles=series.filter(x=>isNum(x.cycles));
+ const cardHealth=card("Battery degradation","Recorded maximum capacity, not a prediction or guarantee. Values can fluctuate.",row("Observed capacity change",health.length>=2?signed(health.at(-1).health-health[0].health,x=>Number(x.toFixed(1))+" pp"):"Need two snapshots"),signalChart(health,"health",x=>x.toFixed(1)+"%",true));
+ const cycleDelta=cycles.length>=2?cycles.at(-1).cycles-cycles[0].cycles:null;
+ const cardCycles=card("Cycle count over time","Same Mac and battery assumed; a replacement or counter reset can change the series.",row("Observed cycles added",isNum(cycleDelta)&&cycleDelta>=0?int(cycleDelta):"—"),signalChart(cycles,"cycles",x=>Math.round(x).toString(),true));
+ content.append(grid("two",cardHealth,cardCycles))
+}
 function powerView(){
  const d=reports.length?data().power:null;
  const controls=null;
- content.append(header("Power view","Battery health, charging and system power.",controls));
+ content.append(header("Power view","Battery health, charging and system power.",controls));batteryTrends();
  if(!d?.available){content.append(empty("Battery information unavailable","Collect a fresh macOS snapshot."));if(reports.length)processSnapshot(data().diagnostics);return}
  const state=d.external_power===true?(d.charging===true?"AC connected · Charging":d.charging===false?"AC connected · Not charging":"AC connected"):d.external_power===false?"On battery":"Power source unavailable";
  const hero=el("div","overview-hero"),batt=append(el("div"),el("div","hero-label","Battery charge"),el("div","hero-number",isNum(d.charge_percent)?d.charge_percent+"%":"—"),el("p","hero-note",state)),right=append(el("div","change-hero"),el("div","change-label","System load"),el("div","change-value",isNum(d.system_load_watts)?d.system_load_watts.toFixed(2)+" W":"Unavailable"),el("p","hero-note","Sample "+dateLabel(d.timestamp_utc)));hero.append(append(el("div","hero-top"),batt,right));if(isNum(d.charge_percent))hero.append(bar(d.charge_percent,100,"#a9d7aa"));content.append(hero);
@@ -299,7 +313,7 @@ function go(s){section=s;render();if(s==="live")refreshLive();window.scrollTo({t
 function setTheme(t){document.documentElement.dataset.theme=t;$("theme").replaceChildren(icon(t==="dark"?"sun":"moon"));$("theme").title=t==="dark"?"Light mode":"Dark mode"}
 $("brandIcon").append(icon("storage"));append($("secure"),icon("shield"),el("span","secure-text","Offline · read-only"));append($("loadBtn"),icon("upload"),el("span","load-label","Import"));$("loadBtn").onclick=()=>$("fileInput").click();$("refreshBtn").classList[localMode?"remove":"add"]("hidden");$("refreshBtn").onclick=()=>syncLocalReports(true);$("saveSnapshotBtn").onclick=startSnapshot;$("folderBtn").onclick=()=>$("folderInput").click();$("folderInput").onchange=e=>{loadFiles([...e.target.files].filter(f=>f.name.toLowerCase().endsWith(".json")));e.target.value=""};$("fileInput").onchange=e=>{loadFiles([...e.target.files]);e.target.value=""};$("reportSelect").onchange=e=>switchReport(e.target.value);$("theme").onclick=()=>setTheme(document.documentElement.dataset.theme==="dark"?"light":"dark");setTheme("dark");$("railToggle").append(icon("panel"));$("railToggle").onclick=()=>{railCollapsed=!railCollapsed;updateRail()};updateRail();
 function drawNav(){const n=$("nav");n.replaceChildren();$("pageLabel").textContent=menus.find(m=>m[0]===section)?.[1]||"Overview";for(const [label,items] of menuGroups){const g=el("div","nav-group"),hidden=collapsedGroups.has(label);const heading=button("",()=>{if(collapsedGroups.has(label))collapsedGroups.delete(label);else collapsedGroups.add(label);drawNav()},"nav-group-title");append(heading,el("span","",label),icon(hidden?"chevron":"down"));heading.setAttribute("aria-expanded",String(!hidden));const list=el("div","nav-group-items"+(hidden?" group-hidden":""));for(const [key,name,ic] of items){const b=button("",()=>go(key),"nav-item"+(section===key?" active":""),ic);b.append(el("span","nav-text",name));b.title=name;b.setAttribute("aria-label",name);if(section===key)b.setAttribute("aria-current","page");list.append(b)}append(g,heading,list);n.append(g)}}
-function render(){drawNav();content.replaceChildren();if(!reports.length){$("activeLabel").textContent="No report loaded";$("reportMeta").textContent="No scan selected";$("reportSelect").classList.add("hidden");if(section==="live"){livePage();return}if(section==="history"){history();return}if(section==="powerView"){powerView();return}const drop=el("div","drop"),mark=append(el("div","brand-mark"),icon("storage"));append(drop,mark,el("h1","","See where your storage goes."),el("p","","Import a scan to explore your disk or restore your local history."),button("Import JSON",()=>$("fileInput").click(),"button primary","upload"),el("span","small muted","Drop one or more reports here · "+historyStatus()));content.append(append(el("div","empty-screen"),drop));return}const r=current(),d=r.data;$("activeLabel").textContent=r.name;$("reportMeta").textContent=dateLabel(d.timestamp_utc)+" · "+d.scope.profile+" · "+(d.performance.engine||"python");$("reportMeta").title=r.name+" · "+d.timestamp_utc;const sel=$("reportSelect");sel.replaceChildren(...chronological().map(({r,i})=>option(i,dateLabel(r.data.timestamp_utc)+" · "+r.data.scope.profile)));sel.value=active;sel.classList.remove("hidden");if(!Object.values(r.checks).every(Boolean))content.append(banner("Some report totals do not reconcile. Review the accounting checks before using the figures."));const pages={live:livePage,overview,explorer,apps,files,fileBrowser,insights,cleanup,performance,compare,history,powerView};pages[section]();}
+function render(){drawNav();content.replaceChildren();if(!reports.length){$("activeLabel").textContent="No report loaded";$("reportMeta").textContent="No scan selected";$("reportSelect").classList.add("hidden");if(section==="live"){livePage();return}if(section==="history"){history();return}if(section==="powerView"){powerView();return}if(section==="performance"){performance();return}const drop=el("div","drop"),mark=append(el("div","brand-mark"),icon("storage"));append(drop,mark,el("h1","","See where your storage goes."),el("p","","Import a scan to explore your disk or restore your local history."),button("Import JSON",()=>$("fileInput").click(),"button primary","upload"),el("span","small muted","Drop one or more reports here · "+historyStatus()));content.append(append(el("div","empty-screen"),drop));return}const r=current(),d=r.data;$("activeLabel").textContent=r.name;$("reportMeta").textContent=dateLabel(d.timestamp_utc)+" · "+d.scope.profile+" · "+(d.performance.engine||"python");$("reportMeta").title=r.name+" · "+d.timestamp_utc;const sel=$("reportSelect");sel.replaceChildren(...chronological().map(({r,i})=>option(i,dateLabel(r.data.timestamp_utc)+" · "+r.data.scope.profile)));sel.value=active;sel.classList.remove("hidden");if(!Object.values(r.checks).every(Boolean))content.append(banner("Some report totals do not reconcile. Review the accounting checks before using the figures."));const pages={live:livePage,overview,explorer,apps,files,fileBrowser,duplicates,insights,cleanup,performance,compare,history,powerView};pages[section]();}
 document.addEventListener("dragover",e=>{if([...e.dataTransfer.types].includes("Files")){e.preventDefault();document.querySelector(".drop")?.classList.add("drag")}});document.addEventListener("dragleave",()=>document.querySelector(".drop")?.classList.remove("drag"));document.addEventListener("drop",e=>{if(e.dataTransfer.files.length){e.preventDefault();document.querySelector(".drop")?.classList.remove("drag");loadFiles([...e.dataTransfer.files])}});
 function details(title,path,rows,desc){priorFocus=document.activeElement;const n=$("drawerContent");n.replaceChildren();append(n,el("h2","",title),path?el("div","mono muted",nicePath(path)):null,path?button("Copy full path",async()=>{try{await navigator.clipboard.writeText(path);toast("Path copied.")}catch{toast("Clipboard unavailable. Select the displayed path instead.")}}):null,append(el("div"),...rows.map(x=>row(x[0],x[1]))),desc?banner(desc):null);$("drawer").classList.add("open");$("overlay").classList.add("open");$("closeDrawer").focus()}
 function close(){ $("drawer").classList.remove("open");$("overlay").classList.remove("open");priorFocus?.focus?.() }
@@ -330,7 +344,7 @@ function overview(){
   hero.append(capacityStrip(parts,container),heroLegend(parts));
  }else{const cats=sorted(d.categories,"allocated_bytes").filter(x=>x.allocated_bytes>0);hero.append(capacityStrip(cats.map(x=>({label:x.category,value:x.allocated_bytes,color:color(x.category)})),s.allocated_bytes),el("p","small muted","File-level allocation only · APFS container unavailable"))}
  const meta=el("div","compact-stats");append(meta,row("Scanned allocation",fmt(s.allocated_bytes)),row("Regular files",int(s.regular_files)),row("Battery cycles",isNum(d.power?.cycle_count)?int(d.power.cycle_count):"—"),row("Battery health",isNum(d.power?.maximum_capacity_percent)?d.power.maximum_capacity_percent+"%":"—"));hero.append(meta);content.append(hero);
- const quick=el("div","dash-actions");append(quick,button("Explore files",()=>go("fileBrowser"),"button primary"),button("Track live changes",()=>go("live")),button("Snapshot history",()=>go("history")),button("Battery details",()=>go("powerView")));content.append(quick);
+ const quick=el("div","dash-actions");append(quick,button("Explore files",()=>go("fileBrowser"),"button primary"),button("Track live changes",()=>go("live")),button("Snapshot history",()=>go("history")),button("Find duplicates",()=>go("duplicates")),button("Battery details",()=>go("powerView")));content.append(quick);
  const focus=el("div","dash-focus"),personal=d.file_analytics?.scopes?.personal,types=personal?.types||[],ai=(d.categories||[]).find(x=>x.category==="AI models / AI data"),ollama=(d.applications||[]).find(x=>x.name.toLowerCase()==="ollama"),models=d.ollama?.models||[];
  const filesC=el("section","dash-section");filesC.append(sectionHead("Your files & media",textLink("File insights",()=>go("insights"))),el("div","dash-value",personal?fmt(personal.total.allocated_bytes):"—"),el("p","small muted",personal?"Personal-category regular files · allocated":"Not collected in this snapshot"));
  if(personal){for(const x of ["Video","Images","Audio","Documents","Archives / installers"]){const v=types.find(t=>t.label===x);filesC.append(row(x,fmt(v?.allocated_bytes??0)))}}
@@ -430,18 +444,40 @@ function apps(){
  function drawList(){list.replaceChildren();const all=sorted(d.applications,"allocated_bytes").filter(a=>filterText(a.name,appQuery));for(const a of all){const iconBox=el("span","app-icon",a.name.split(/\s+/).map(x=>x[0]).join("").slice(0,2).toUpperCase());iconBox.style.background=color(a.name);const info=append(el("div"),el("div","name",a.name),segment(a.components.map(c=>({label:c.component,value:c.allocated_bytes,color:compColor(c.component)}))));const b=append(el("button","app-row"+(a.name===selectedApp?" selected":"")),iconBox,info,el("span","size",fmt(a.allocated_bytes)));b.type="button";b.onclick=()=>{selectedApp=a.name;drawList();drawDetail()};list.append(b)}if(!all.length)list.append(empty("No matching apps","Try a different name."))}
  function drawDetail(){detail.replaceChildren();const a=d.applications.find(x=>x.name===selectedApp);if(!a){detail.append(card("No application selected",null,empty("Choose an application","Its footprint will appear here.")));return}
  const parts=a.components.map(c=>({label:c.component,value:c.allocated_bytes,color:compColor(c.component)}));const c=card(a.name,"Combined allocated footprint",append(el("div","donut-wrap"),donut(parts,fmt(a.allocated_bytes,1),"allocated"),legend(parts,a.allocated_bytes)),el("div","divider"),row("Logical size",fmt(a.logical_bytes)),row("Counted entries",int(a.entries)),row("Share of scanned allocation",pct(a.allocated_bytes,d.summary.allocated_bytes)));detail.append(c);
- const source=card("Components & source paths","Ownership is inferred; shared and unknown resources may not be attributed.");for(const comp of a.components){const box=el("details");box.style.marginBottom="13px";const summary=el("summary");append(summary,el("strong","",comp.component+" · "+fmt(comp.allocated_bytes)));box.append(summary);const p=el("div","source-list");for(const x of comp.sources||[]){append(p,append(el("div"),pill(x.confidence,"info"),el("div","mono",nicePath(x.path))))}if(!p.children.length)p.append(el("p","small","No retained source path."));box.append(p);source.append(box)}detail.append(source);
+ const source=card("Components & source paths","Ownership is inferred; shared and unknown resources may not be attributed.");for(const comp of a.components){const box=el("details");box.style.marginBottom="13px";const summary=el("summary");append(summary,el("strong","",comp.component+" · "+fmt(comp.allocated_bytes)));box.append(summary);const p=el("div","source-list");for(const x of comp.sources||[]){append(p,append(el("div"),pill(x.confidence,"info"),el("div","mono",nicePath(x.path))))}if(!p.children.length)p.append(el("p","small","No retained source path."));box.append(p);source.append(box)}detail.append(source);const series=chronological().filter(x=>comparable(d,x.r.data)).reverse().map(x=>({time:scanTime(x.r),app:x.r.data.applications.find(y=>y.name===a.name)})),valid=series.filter(x=>x.app),growth=card("Application storage history","Matching requested scan scope · missing app attribution is not zero.");if(valid.length>=2){const first=valid[0],last=valid.at(-1),delta=last.app.allocated_bytes-first.app.allocated_bytes;growth.append(row("Change across recorded interval",signed(delta)),signalChart(valid.map(x=>({time:x.time,allocated:x.app.allocated_bytes})),"allocated",fmt,true))}growth.append(table([{label:"Snapshot"},{label:"Allocated",num:true},{label:"Change",num:true}],series.map((x,i)=>[dateLabel(new Date(x.time).toISOString()),fmt(x.app?.allocated_bytes),x.app&&i>0&&series[i-1].app?signed(x.app.allocated_bytes-series[i-1].app.allocated_bytes):"—"])));detail.append(growth);
  if(a.name==="Ollama"&&d.ollama?.models?.length)detail.append(card("Local model inventory","Referenced blob allocation may overlap",...(d.ollama.models.map(x=>row(x.name.replace("registry.ollama.ai/library/",""),fmt(x.allocated_bytes))))));
  }
  content.append(header("Applications","See the footprint behind each app, not just its installed binary."),grid("three",metric("Identified applications",int(d.applications.length),"Recognised bundles and associated locations","apps"),metric("Attributed allocation",fmt(sum(d.applications)),pct(sum(d.applications),d.summary.allocated_bytes)+" of scanned file allocation","storage"),metric("Cache components",fmt(d.applications.reduce((s,a)=>s+sum(a.components.filter(c=>c.component==="cache")),0)),"Heuristic, not guaranteed reclaimable","broom")),append(el("div","app-layout"),lc,detail));content.lastChild.style.marginTop="16px";drawList();drawDetail();
 }
+let duplicateMinMB=1,duplicateState=null,duplicateStatusBusy=false,duplicateHost=null,duplicateKey=null;
+function duplicates(){
+ const r=current();content.append(header("Duplicate files","Find identical file contents, then review them in Finder."));
+ if(!localMode||!r?.localId||!r.data.file_index){content.append(empty("An indexed snapshot is required","Use Save snapshot to capture file metadata, then run duplicate detection. Older JSON-only reports cannot verify duplicates."));return}
+ duplicateKey=r.localId;duplicateHost=el("div","file-workspace");const i=el("input");i.type="number";i.min="0";i.step="1";i.value=duplicateMinMB;i.setAttribute("aria-label","Minimum duplicate size (MiB)");
+ const start=button("Find identical files",async()=>{duplicateMinMB=Math.max(0,Number(i.value)||0);start.disabled=true;try{duplicateState=await localRequest("duplicate-scan/"+r.localId,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({min_bytes:Math.max(1,Math.round(duplicateMinMB*1048576))})});drawDuplicates()}catch(e){duplicateHost.replaceChildren(banner("Unable to start. Check that the snapshot index exists and no other duplicate scan is running."))}finally{start.disabled=false}},"button primary");
+ content.append(append(el("div","toolbar"),el("span","small muted","Minimum size · MiB"),i,start),el("p","small muted","Personal files only; excludes system/app libraries, hidden directories, reports, hard links and symlinks. Equal sizes narrow candidates; full SHA-256 confirms matching content. No automatic deletion."),duplicateHost);duplicateState=null;drawDuplicates();refreshDuplicates()
+}
+function drawDuplicates(){
+ if(section!=="duplicates"||!duplicateHost)return;const d=duplicateState;
+ if(!d||d.state==="idle"){duplicateHost.replaceChildren(empty("Ready to check","Select the minimum size and start."));return}
+ if(d.state==="running"){const p=d.progress||{};duplicateHost.replaceChildren(card("Hashing in progress","Runs in the local server; you may navigate elsewhere.",row("Candidates inspected",int(p.candidates)),row("Fully hashed",int(p.hashed)),row("Groups found",int(p.groups_found)),row("Changed / unreadable",int(p.skipped)),row("Elapsed",sec(p.elapsed_seconds))));return}
+ if(d.state==="failed"){duplicateHost.replaceChildren(banner("Duplicate scan failed: "+(d.reason||"Unavailable")));return}
+ const result=d.result;duplicateHost.replaceChildren(append(el("div","overview-hero"),el("div","hero-label","Redundant logical content (shown groups)"),el("div","hero-number",fmt(result.redundant_logical_bytes)),el("p","hero-note",result.groups.length+" verified groups · "+result.hashed+" fully hashed · "+result.skipped+" skipped. Not guaranteed reclaimable.")));
+ if(result.truncated)duplicateHost.append(banner("Results are capped. Raise the minimum size to narrow the search."));
+ if(!result.groups.length)duplicateHost.append(empty("No identical groups found","Try reducing the minimum size or take a fresh snapshot."));
+ for(const g of result.groups){const reveal=x=>button("Reveal in Finder",async()=>{try{await localRequest("reveal/"+duplicateKey,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:x.id})});toast("Revealed in Finder.")}catch(e){toast("File moved or Finder is unavailable.")}},"button text");duplicateHost.append(card(fmt(g.logical_bytes)+" each · "+g.files.length+" identical files",null,table([{label:"File"},{label:"Allocated",num:true},{label:""}],g.files.map(x=>[pathCell(x.path),fmt(x.allocated),reveal(x)]))))}
+}
+async function refreshDuplicates(){
+ if(!localMode||section!=="duplicates"||!duplicateKey||duplicateStatusBusy||document.hidden)return;
+ const key=duplicateKey;duplicateStatusBusy=true;try{const d=await localRequest("duplicate-scan/"+key);if(key===duplicateKey&&section==="duplicates"){duplicateState=d;drawDuplicates()}}catch(e){}finally{duplicateStatusBusy=false}
+}
 let fileFilters={q:"",ext:"",kind:"",category:"",min:"",max:"",age:"",maxage:"",sort:"allocated",direction:"desc"},fileOffset=0,fileSeq=0;
 function fileBrowser(){
  const r=current(),d=r.data;
- content.append(header("File browser","Every indexed regular file in this snapshot."));
+ content.append(header("File browser","Every indexed regular file in this snapshot.",button("Duplicate files",()=>go("duplicates"))));
  if(!d.file_index||!localMode||!r.localId){content.append(empty("Full file index unavailable",d.file_index?"Launch app.py to query the private SQLite index; standalone HTML supports summary reports only.":"Create a V6 snapshot with --snapshot to collect exact file dates and sizes."));return}
- const selected=new Map(),moved=new Set(),checks=new Map();let trashEnabled=false,busy=false,duplicatesRunning=false;
- const selectionStatus=el("span","muted","0 selected"),duplicateArea=el("div","file-results"),actionResult=el("div","small muted");
+ const selected=new Map(),moved=new Set(),checks=new Map();let trashEnabled=false,busy=false;
+ const selectionStatus=el("span","muted","0 selected"),actionResult=el("div","small muted");
  const clear=button("Clear selection",()=>{selected.clear();updateSelection()}),trashBtn=button("Move selected to Trash",moveSelected,"button");
  trashBtn.disabled=true;
  const showActions=()=>{selectionStatus.textContent=selected.size+" selected";trashBtn.disabled=busy||!trashEnabled||!selected.size;clear.disabled=busy||!selected.size};
@@ -464,19 +500,8 @@ function fileBrowser(){
  function fileActions(x){return append(el("div","toolbar"),openFile(x),reveal(x))}
  const capHint=el("span","small muted","Trash disabled by default. Launch app.py --allow-trash to enable.");
  localRequest("capabilities").then(c=>{trashEnabled=!!c?.trash;if(trashEnabled)capHint.textContent="Personal files only · confirmed Finder Trash · no permanent delete.";showActions()}).catch(()=>{});
- const duplicateMin=el("input");duplicateMin.type="number";duplicateMin.min="0";duplicateMin.step="1";duplicateMin.value="1";duplicateMin.setAttribute("aria-label","Minimum duplicate size in MiB");
- const duplicateBtn=button("Find duplicates",async()=>{
-  if(duplicatesRunning)return;duplicatesRunning=true;duplicateBtn.disabled=true;duplicateArea.replaceChildren(el("p","muted","Checking equal-size personal files and SHA-256 hashes. This may take time…"));
-  try{const result=await localRequest("duplicates/"+r.localId,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({min_bytes:Math.max(1,Math.round((Number(duplicateMin.value)||0)*1048576))})});
-   duplicateArea.replaceChildren(el("p","",result.groups.length+" verified content groups · "+result.hashed+" fully hashed · "+result.skipped+" changed or unreadable"+(result.truncated?" · Results capped; raise minimum size":"")));
-   for(const g of result.groups){duplicateArea.append(append(el("div","card"),el("h3","","Identical content · "+fmt(g.logical_bytes)+" each · "+g.files.length+" files"),table([{label:"Select"},{label:"File"},{label:"Allocated",num:true},{label:""}],g.files.map(x=>[check(x),pathCell(x.path),fmt(x.allocated),fileActions(x)]))))}
-   if(!result.groups.length)duplicateArea.append(empty("No verified groups","Try a smaller minimum size or rescan."));
-  }catch(e){duplicateArea.replaceChildren(empty("Duplicate scan unavailable","Check the snapshot and file access permissions."))}
-  finally{duplicatesRunning=false;duplicateBtn.disabled=false}
- });
  const actions=append(el("div","toolbar"),selectionStatus,clear,trashBtn);
- const duplicateControls=append(el("div","toolbar"),el("span","small muted","Minimum duplicate size · MiB"),duplicateMin,duplicateBtn);
- content.append(append(el("div","file-workspace"),actions,capHint,actionResult,duplicateControls,duplicateArea));
+ content.append(append(el("div","file-workspace"),actions,capHint,actionResult));
  const area=el("div","file-results"),summary=el("div","file-summary"),filters=el("div","file-filters"),query=search(fileFilters.q,v=>{fileFilters.q=v;fileOffset=0;clearTimeout(timer);timer=setTimeout(draw,250)},"Search any path or filename…");let timer;
  const set=(k,v)=>{fileFilters[k]=v;fileOffset=0;draw()};
  const numberFilter=(key,scale=1)=>{const i=el("input");i.type="number";i.min="0";i.step="any";i.placeholder="Any";i.value=fileFilters[key]?Number(fileFilters[key])/scale:"";i.addEventListener("change",()=>set(key,i.value===""?"":String(Math.max(0,Math.round(Number(i.value)*scale)))));return i};
@@ -519,6 +544,23 @@ function cleanup(){
  content.append(c,banner("A cache classification is a heuristic. Some cache-named folders contain app resources or offline content. Use supported app cleanup controls and verify backups; actual reclaimed bytes may differ."));draw()
 }
 function svg(tag,attrs={},text=null){const x=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))x.setAttribute(k,String(v));if(text!==null)x.textContent=text;return x}
+function signalChart(samples,key,formatter,dateAxis=false){
+ const rows=samples.filter(x=>isNum(x.time)&&isNum(x[key]));if(!rows.length)return empty("No readings yet","Waiting for a valid measurement.");
+ const w=800,h=215,ml=85,mr=22,mt=18,mb=33,lo=Math.min(...rows.map(x=>x[key])),hi=Math.max(...rows.map(x=>x[key])),pad=Math.max((hi-lo)*.12, Math.abs(hi)*.005,.0001),ymin=lo-pad,ymax=hi+pad,t0=rows[0].time,t1=rows.at(-1).time;
+ const xx=(t,i)=>ml+(t1>t0?(t-t0)/(t1-t0):rows.length===1?.5:i/(rows.length-1))*(w-ml-mr),yy=v=>mt+(ymax-v)/(ymax-ymin)*(h-mt-mb);
+ const chart=svg("svg",{viewBox:"0 0 "+w+" "+h,class:"chart",role:"img","aria-label":key});
+ for(let i=0;i<4;i++){const v=ymin+(ymax-ymin)*(1-i/3),y=yy(v);chart.append(svg("line",{x1:ml,x2:w-mr,y1:y,y2:y,class:"gridline"}),svg("text",{x:ml-8,y:y+4,"text-anchor":"end"},formatter(v)))}
+ const points=rows.map((r,i)=>[xx(r.time,i),yy(r[key])]);if(points.length>1)chart.append(svg("path",{d:points.map((p,i)=>(i?"L":"M")+p[0].toFixed(2)+" "+p[1].toFixed(2)).join(" "),class:"series"}));
+ for(const [i,p] of points.entries()){const dot=svg("circle",{cx:p[0],cy:p[1],r:3,class:"point"});dot.append(svg("title",{},dateLabel(new Date(rows[i].time).toISOString())+" · "+formatter(rows[i][key])));chart.append(dot)}
+ for(const i of [...new Set([0,Math.floor((rows.length-1)/2),rows.length-1])]){const dt=new Date(rows[i].time);chart.append(svg("text",{x:points[i][0],y:h-9,"text-anchor":i===0?"start":i===rows.length-1?"end":"middle"},dateAxis?dt.toLocaleDateString(undefined,{month:"short",day:"numeric"}):dt.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit",second:"2-digit"})))}
+ return chart
+}
+function changeTable(c,title,live=false){
+ const host=card(title,"Paths only in one index are not automatically confirmed additions or deletions. Deltas represent observed indexed bytes; permissions or hard-link attribution can affect differences.");
+ const counts=c.counts||{};host.append(row("Observed change",signed(c.allocated_delta)),row("Only current / only baseline / changed",int(counts.only_after)+" / "+int(counts.only_before)+" / "+int(counts.changed)));
+ if(c.groups?.length){host.append(el("h3","","Locations with the largest changes"),table([{label:"Location"},{label:"Allocated Δ",num:true},{label:"Files",num:true}],c.groups.map(x=>[nicePath(x.path),signed(x.allocated_delta),int(x.changes)])))}
+ const items=c.changes||[];host.append(el("h3","","Largest file changes"),table([{label:"Path"},{label:"Observation"},{label:"Before",num:true},{label:"Current",num:true},{label:"Allocated Δ",num:true},{label:"Logical Δ",num:true}],items.map(x=>[pathCell(x.path),x.kind==="only_before"?"Only baseline":x.kind==="only_after"?"Only current":"Changed",fmt(x.before),fmt(x.after),signed(x.allocated_delta),signed(x.logical_delta)])),el("p","small muted",int(c.shown)+" of "+int(c.total)+" observed changed paths shown."));return host
+}
 function lineChart(samples,key,formatter,stalls=[]){
  const rows=samples.filter(x=>isNum(x.elapsed_seconds)&&isNum(x[key]));if(rows.length<2)return empty("Not enough samples","Use a nonzero progress interval when scanning.");
  const w=850,h=280,ml=75,mr=20,mt=18,mb=35,iw=w-ml-mr,ih=h-mt-mb,maxX=Math.max(...rows.map(x=>x.elapsed_seconds),1),maxY=Math.max(...rows.map(x=>x[key]),1)*1.05;
@@ -531,10 +573,22 @@ function lineChart(samples,key,formatter,stalls=[]){
  for(const st of stalls){if(st.start_seconds>maxX)continue;const x=xx(st.start_seconds);const l=svg("line",{x1:x,x2:x,y1:mt,y2:mt+ih,class:"stall"});l.append(svg("title",{},sec(st.duration_seconds)+" "+st.operation+" · "+nicePath(st.path)));s.append(l)}
  for(const [i,p] of points.entries()){const c=svg("circle",{cx:p[0],cy:p[1],r:3,class:"point"});c.append(svg("title",{},rows[i].elapsed_seconds.toFixed(2)+" s · "+formatter(rows[i][key])));s.append(c)}return s
 }
+let runtimeTrace=[],runtimeHost=null,runtimeBusy=false;
+function drawRuntime(){
+ if(section!=="performance"||!runtimeHost)return;
+ runtimeHost.replaceChildren(card("Live system readings","Updated every five seconds while Performance is visible. Load average is not CPU percent.",grid("two",signalChart(runtimeTrace,"load",x=>x.toFixed(2)),signalChart(runtimeTrace,"watts",x=>x.toFixed(1)+" W")),el("p","small muted","Left: 1-minute load average · Right: system power in watts.")))
+}
+async function refreshRuntime(){
+ if(!localMode||section!=="performance"||document.hidden||runtimeBusy)return;
+ runtimeBusy=true;try{const d=await localRequest("live");const time=Date.parse(d.timestamp_utc);if(Number.isFinite(time)&&runtimeTrace.at(-1)?.time!==time){runtimeTrace.push({time,load:d.system?.load_average?.[0],watts:d.power?.system_load_watts});if(runtimeTrace.length>180)runtimeTrace.shift()}drawRuntime()}catch(e){if(section==="performance"&&runtimeHost)runtimeHost.replaceChildren(banner("Live system readings unavailable."))}finally{runtimeBusy=false}
+}
 function performance(){
+ if(!reports.length){content.append(header("Scan performance","Current full snapshot scan"));if(localMode){runtimeHost=el("div");content.append(runtimeHost);drawRuntime();refreshRuntime()}if(jobTrace.length)content.append(card("Current scan progress",null,lineChart(jobTrace,"entries_per_second",int),lineChart(jobTrace,"entries",int)));else content.append(empty("No saved scan yet",jobStatus==="running"?"Waiting for first scan progress sample…":"Save a snapshot to record scanner performance."));return}
  const d=data(),p=d.performance,a=d.apfs;const cpu=num(p.user_cpu_seconds)+num(p.system_cpu_seconds);
- content.append(header("Scan performance","Throughput, memory, CPU and filesystem diagnostics.",pill(d.scanner_version||"unknown","info"),pill((p.engine||"python")+" engine","info")));
+ content.append(header("Scan performance","Saved scan telemetry and current scan progress.",pill(d.scanner_version||"unknown","info"),pill((p.engine||"python")+" engine","info")));
  content.append(grid("four",metric("Traversal time",sec(p.scan_seconds),sec(p.total_seconds)+" total through aggregation","activity"),metric("Processing speed",int(p.entries_per_second)+"/s",int(d.summary.encountered_entries)+" encountered entries","activity"),metric("Peak process memory",fmt(p.peak_rss_bytes), "Not current system RAM use","code"),metric("CPU time",sec(cpu),sec(p.user_cpu_seconds)+" user · "+sec(p.system_cpu_seconds)+" system","activity")));
+ if(localMode){const currentScan=card("Current full snapshot scan",jobStatus==="running"?"Updates as the scanner publishes progress.":"No active full snapshot scan. The timeline below records the selected saved scan.");if(jobTrace.length){const last=jobTrace.at(-1);currentScan.append(row("Entries visited",int(last.entries)),row("Elapsed",sec(last.elapsed_seconds)),row("Errors",int(last.errors)),lineChart(jobTrace,"entries_per_second",int),lineChart(jobTrace,"entries",int))}else if(jobStatus==="running")currentScan.append(el("p","muted","Waiting for Terminal authorization / first progress sample…"));content.append(currentScan)}
+ if(localMode){runtimeHost=el("div");content.append(runtimeHost);drawRuntime();refreshRuntime()}
  const metrics=[["entries_per_second","Entries / second"],["entries","Cumulative entries"],["allocated_bytes","Cumulative allocation"],["peak_rss_bytes","Peak process RSS"],["errors","Cumulative errors"],["user_cpu_seconds","User CPU time"],["system_cpu_seconds","System CPU time"]];
  const chartCard=card("Scan timeline","Sampled during the traversal");chartCard.style.marginTop="16px";const sel=select(metrics,perfMetric,v=>{perfMetric=v;render()},"Performance chart metric");chartCard.append(append(el("div","toolbar"),el("span","small muted",int(p.progress_samples.length)+" samples · "+int(p.dropped_samples)+" dropped"),sel));
  const formatter=perfMetric.includes("bytes")?x=>fmt(x,1):perfMetric.includes("seconds")?x=>sec(x):int;
@@ -617,13 +671,16 @@ function compare(){
  const catRows=diffRows(a.categories,b.categories,"category",sameVersion&&current().checks.categories&&reports[baseline].checks.categories),cats=card("Category changes","Negative = less scanned allocation; positive = more."),apps=card("Application changes","Missing groups are not assumed deleted.");cats.append(deltaChart(catRows),el("div","divider"),renderDeltas(catRows));apps.append(renderDeltas(diffRows(a.applications,b.applications,"name")));const l=grid("two",cats,apps);l.style.marginTop="18px";content.append(l);
  const flatten=r=>[...r.index.values()].map(x=>x.n).filter(n=>n.path!==r.data.tree.path),folders=card("Retained folder changes","Matching paths are measured; missing paths are not evidence of deletion. Parent and child deltas overlap."),diffs=diffRows(flatten(current()),flatten(reports[baseline]),"path"),matched=diffs.filter(x=>isNum(x.delta)),missing=diffs.filter(x=>!isNum(x.delta));folders.append(renderDeltas(matched.slice(0,60)),el("p","small muted",missing.length+" paths only retained in one scan."));if(missing.length){const more=el("details","disclosure");more.append(el("summary","","Paths retained in only one scan"),renderDeltas(missing.slice(0,50)));folders.append(more)}
  const files=card("Largest-file changes","Ranked files only; unretained paths cannot verify removal."),fileRows=diffRows(a.rankings.files_allocated||[],b.rankings.files_allocated||[],"path");files.append(renderDeltas(fileRows.slice(0,60)));
+ const exact=card("Full file-size comparison","Compare all indexed paths, not just the old top-file rankings.");
+ const oldReport=reports[baseline],newReport=current(),resultHost=el("div"),q=el("input");q.type="text";q.placeholder="Optional path filter";q.setAttribute("aria-label","Filter changed files");
+ if(localMode&&oldReport?.localId&&newReport?.localId&&a.file_index&&b.file_index){const run=button("Compare file indexes",async()=>{run.disabled=true;resultHost.replaceChildren(el("p","muted","Comparing file metadata from both indexes…"));try{const r=await localRequest("file-changes/"+newReport.localId+"?baseline="+encodeURIComponent(oldReport.localId)+"&q="+encodeURIComponent(q.value||""));resultHost.replaceChildren(changeTable(r,"Observed file changes"))}catch(e){resultHost.replaceChildren(banner("File comparison unavailable. Check both snapshot indexes exist and scopes match."))}finally{run.disabled=false}},"button primary");exact.append(append(el("div","toolbar"),q,run),resultHost)}else exact.append(empty("Two indexed snapshots required","Older JSON-only scans can still compare rankings above."));content.append(exact);
  const perf=card("Performance comparison","Same requested scope",row("Engine",(b.performance.engine||"python")+" → "+(a.performance.engine||"python")));for(const [k,name,fn] of [["scan_seconds","Traversal",sec],["total_seconds","Total through aggregation",sec],["entries_per_second","Throughput",int],["peak_rss_bytes","Peak RSS",fmt],["user_cpu_seconds","User CPU",sec],["system_cpu_seconds","System CPU",sec]])perf.append(row(name,fn(b.performance[k])+" → "+fn(a.performance[k])+" ("+deltaText(a.performance[k]-b.performance[k],fn)+")"));const bottom=stack(folders,files,perf);bottom.style.marginTop="24px";content.append(bottom);
 }
 render();
 const historyReady=restoreHistory();
 // No background scans. Poll only the visible Live view or an explicitly requested snapshot.
-if(localMode)setInterval(()=>{refreshLive();checkSnapshot()},5000);
-document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshLive();checkSnapshot()}});
+if(localMode){setInterval(()=>{refreshLive();checkSnapshot();refreshDuplicates();refreshRuntime()},5000);setInterval(()=>{if(!document.hidden)syncLocalReports()},15000);}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){refreshLive();checkSnapshot();refreshDuplicates();refreshRuntime()}});
 })();
 </script>
 </body>

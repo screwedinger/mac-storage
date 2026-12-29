@@ -39,7 +39,7 @@ class IndexWriter:
         self.rows.clear()
     def finish(self):
         self.flush()
-        self.db.executescript("CREATE INDEX by_alloc ON files(allocated); CREATE INDEX by_logical ON files(logical); CREATE INDEX by_age ON files(mtime); CREATE INDEX by_ext ON files(extension); CREATE INDEX by_kind ON files(kind);")
+        self.db.executescript("CREATE INDEX by_alloc ON files(allocated); CREATE INDEX by_logical ON files(logical); CREATE INDEX by_age ON files(mtime); CREATE INDEX by_ext ON files(extension); CREATE INDEX by_kind ON files(kind); CREATE INDEX by_raw_path ON files(raw_path);")
         self.db.commit(); self.db.close(); self.db=None
         if os.geteuid()==0 and "SUDO_UID" in os.environ:
             os.chown(self.temp,int(os.environ["SUDO_UID"]),int(os.environ["SUDO_GID"]))

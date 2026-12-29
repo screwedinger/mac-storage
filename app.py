@@ -14,7 +14,7 @@ import threading
 import time
 import webbrowser
 import power
-import file_index, reports, subprocess, sqlite3, cleanup_actions, live_state, snapshot_job
+import file_index, reports, subprocess, sqlite3, cleanup_actions, live_state, snapshot_job, change_index, duplicate_jobs
 from urllib.parse import urlsplit, parse_qs
 
 MAX_REPORT = 50 * 1024**2
@@ -175,30 +175,33 @@ class FolderStore:
         return file_index.connect(self.directory/name,meta["snapshot_id"]), d["file_analytics"]["reference_unix"]
 
 class PowerCache:
+    """Controller reads run separately so a slow system_profiler cannot stall live disk samples."""
     def __init__(self):
-        self.lock = threading.Lock()
-        self.health = {}
-        self.health_at = -1e9
-        self.last = None
-        self.at = -1e9
+        self.lock=threading.Lock();self.health={};self.health_at=-1e9
+        self.last=None;self.at=-1e9;self.busy=False
+    def _sample(self):
+        try:
+            now=time.monotonic()
+            if now-self.health_at>60:
+                self.health=power.profiler_health() if power.sys.platform=="darwin" else {}
+                self.health_at=now
+            result=power.collect(self.health)
+        except Exception:
+            result={"available":False,"timestamp_utc":power.timestamp(),"reason":"Battery sample unavailable"}
+        with self.lock:self.last=result;self.at=time.monotonic();self.busy=False
     def get(self):
         with self.lock:
-            now = time.monotonic()
-            if self.last is not None and now-self.at < 4:
-                return self.last
-            if now-self.health_at > 60:
-                self.health = power.profiler_health() if power.sys.platform == "darwin" else {}
-                self.health_at = now
-            self.last = power.collect(self.health)
-            self.at = time.monotonic()
-            return self.last
+            if not self.busy and time.monotonic()-self.at>=4:
+                self.busy=True;threading.Thread(target=self._sample,daemon=True).start()
+            return self.last or {"available":False,"timestamp_utc":None,"reason":"Waiting for controller sample"}
 
 
-def make_server(store, port=0, allow_trash=False):
+def make_server(store, port=0, allow_trash=False, live_volume=None):
     token = secrets.token_urlsafe(24)
     prefix = "/" + token + "/"
     power_cache = PowerCache()
-    live = live_state.LiveState(Path.home(),power_cache)
+    live = live_state.LiveState(Path.home(),power_cache,volume_path=live_volume,exclude=(store.directory,))
+    duplicate_job=duplicate_jobs.DuplicateJobs(store,Path.home())
     job = snapshot_job.SnapshotJob(store.directory)
     can_snapshot = isinstance(store,FolderStore) and os.uname().sysname=="Darwin" and os.geteuid()!=0 and Path(store.directory).resolve()==reports.folder().resolve()
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -232,7 +235,22 @@ def make_server(store, port=0, allow_trash=False):
                     return self.reply(200,{"trash":bool(allow_trash and os.geteuid()!=0 and os.uname().sysname=="Darwin"),"duplicates":isinstance(store,FolderStore),"snapshot":can_snapshot})
                 if path == "api/live" and isinstance(store,FolderStore):
                     params=parse_qs(url.query)
-                    return self.reply(200,live.get(params.get("watch",[None])[-1],params.get("reset",["0"])[-1]=="1"))
+                    return self.reply(200,live.get(params.get("watch",[None])[-1],params.get("reset",["0"])[-1]=="1",params.get("refresh",["0"])[-1]=="1"))
+                if path.startswith("api/duplicate-scan/") and isinstance(store,FolderStore):
+                    return self.reply(200,duplicate_job.status(path.rsplit("/",1)[-1]))
+                if path.startswith("api/file-changes/") and isinstance(store,FolderStore):
+                    current=path.rsplit("/",1)[-1];params=parse_qs(url.query);prior=params.get("baseline",[""])[-1]
+                    a=validate(store.get(current));b=validate(store.get(prior))
+                    def scope(d):
+                        x=d["scope"];return (x.get("root"),x.get("profile"),sorted(x.get("includes") or []),bool(x.get("share")))
+                    if scope(a)!=scope(b) or a["scope"].get("share") or current==prior:raise ValueError("Incompatible snapshot scopes")
+                    old,_=store.index_connection(prior)
+                    try:
+                        new,_=store.index_connection(current)
+                        try: result=change_index.compare(change_index.records(old),change_index.records(new),query=params.get("q",[""])[-1][:500])
+                        finally:new.close()
+                    finally:old.close()
+                    return self.reply(200,result)
                 if path == "api/snapshot-status" and can_snapshot:
                     return self.reply(200,job.status())
                 if path == "api/reports":
@@ -250,7 +268,7 @@ def make_server(store, port=0, allow_trash=False):
                 return self.reply(404, {"error": "Unavailable"})
         def do_POST(self):
             origin = "http://127.0.0.1:" + str(self.server.server_port)
-            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/") or self.path.startswith(prefix+"api/trash/") or self.path.startswith(prefix+"api/duplicates/") or self.path==prefix+"api/snapshot") or self.headers.get("Origin") != origin:
+            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/") or self.path.startswith(prefix+"api/trash/") or self.path.startswith(prefix+"api/duplicate-scan/") or self.path.startswith(prefix+"api/duplicates/") or self.path==prefix+"api/snapshot") or self.headers.get("Origin") != origin:
                 return self.reply(403, {"error": "Forbidden"})
             try:
                 n = int(self.headers.get("Content-Length", "-1"))
@@ -264,6 +282,9 @@ def make_server(store, port=0, allow_trash=False):
                     if not can_snapshot:return self.reply(403,{"error":"Full snapshot launch unavailable"})
                     if json.loads(raw).get("confirm")!="SAVE SNAPSHOT":raise ValueError("Confirmation required")
                     return self.reply(200,job.start())
+                if self.path.startswith(prefix+"api/duplicate-scan/"):
+                    if not isinstance(store,FolderStore):raise ValueError("No snapshot index")
+                    return self.reply(200,duplicate_job.start(self.path.rsplit("/",1)[-1],json.loads(raw).get("min_bytes",1024**2)))
                 if self.path.startswith(prefix+"api/duplicates/"):
                     if not isinstance(store,FolderStore): raise ValueError("No snapshot index")
                     body=json.loads(raw)
@@ -297,7 +318,11 @@ def make_server(store, port=0, allow_trash=False):
                 return self.reply(200, store.save(raw))
             except (OSError, ValueError, TypeError, AttributeError, OverflowError, UnicodeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
                 return self.reply(400, {"error": "Invalid report"})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class Server(http.server.ThreadingHTTPServer):
+        def server_close(self):
+            live.close()
+            super().server_close()
+    server = Server(("127.0.0.1", port), Handler)
     return server, prefix
 
 

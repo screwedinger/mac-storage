@@ -24,8 +24,9 @@ import datetime
 from xml.parsers.expat import ExpatError
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from pathlib import Path
 from file_analytics import FileAnalytics
-import diagnostics, file_index, reports, atexit, uuid
+import diagnostics, file_index, reports, atexit, uuid, tempfile, re
 import power
 
 GIB = 1024 ** 3
@@ -183,7 +184,7 @@ def detail_group(p):
         return "Developer locations"
     return None
 
-VERSION = "7.1.0"
+VERSION = "8.0.0"
 DEFAULT_ROOT = "/System/Volumes/Data"
 SCHEMA_VERSION = 2
 CACHE_NAMES = {"cache", "caches", "code cache", "gpucache", "shadercache",
@@ -361,6 +362,7 @@ class Monitor:
         self.operations = defaultdict(lambda: [0, 0.0, 0.0])
         self.prev = (0.0, 0)
         self.start_usage = usage()
+        self.progress_path = None
     def begin(self, op, path):
         now = time.monotonic()
         self.operation = (op, path, now)
@@ -404,6 +406,20 @@ class Monitor:
             self.trace.append(row)
         else:
             self.dropped_samples += 1
+        if self.progress_path:
+            # Same private, generated job directory; publish atomically for local viewer.
+            temp=None
+            try:
+                fd,temp=tempfile.mkstemp(prefix=".atlas-progress-",dir=self.progress_path.parent)
+                with os.fdopen(fd,"w") as f:
+                    json.dump({"samples":self.trace[-180:],"phase":"traversal"},f,ensure_ascii=True)
+                    if os.geteuid()==0 and "SUDO_UID" in os.environ:os.fchown(f.fileno(),int(os.environ["SUDO_UID"]),int(os.environ["SUDO_GID"]))
+                os.replace(temp,self.progress_path);temp=None
+            except OSError:pass
+            finally:
+                if temp:
+                    try:os.unlink(temp)
+                    except OSError:pass
         if display:
             msg = (f"{elapsed:7.1f}s | {a.visited:>10,} entries | {rate:>8,.0f}/s | "
                    f"{fmt(a.total.allocated)} | RSS peak {fmt(row['peak_rss_bytes'])} | errors {row['errors']}")
@@ -1074,6 +1090,7 @@ def parse_args():
     parser.add_argument("--tree-min-mib",type=float,default=4)
     parser.add_argument("--tree-depth",type=int,default=16)
     parser.add_argument("--model-details",action="store_true",help="read small known Ollama manifest JSON files to estimate referenced blob sizes")
+    parser.add_argument("--progress-file",type=Path,help=argparse.SUPPRESS)
     parser.add_argument("--snapshot",action="store_true",help="save JSON and complete SQLite file index in the private Desktop report folder")
     parser.add_argument("--json",metavar="PATH",help="write new JSON report; '-' for JSON-only stdout")
     parser.add_argument("--compare",metavar="PATH",help="compare performance with earlier V2 JSON report")
@@ -1132,6 +1149,10 @@ def main():
             atexit.register(audit.file_index.close)
         except (OSError,ValueError,sqlite3.Error) as exc:
             print("Cannot create file index:",exc,file=sys.stderr);return 2
+    if args.progress_file:
+        if not args.snapshot or args.progress_file.parent.resolve()!=directory.resolve() or not re.fullmatch(r"\.atlas-job-[A-Za-z0-9_-]+\.progress\.json",args.progress_file.name):
+            print("Invalid private snapshot progress destination.",file=sys.stderr);return 2
+        audit.monitor.progress_path=args.progress_file
     print("Metadata engine:", args.engine, file=sys.stderr)
     if args.profile!="full":
         print(f"PARTIAL scan profile: {args.profile}; skipped roots are not measured.",file=sys.stderr)

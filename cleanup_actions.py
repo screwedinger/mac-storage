@@ -69,16 +69,19 @@ def digest(row, home, report_dir, sample):
             raise ValueError("File changed during hashing")
     return h.hexdigest()
 
-def duplicates(db, home, report_dir, min_bytes=1024**2, limit=200):
+def duplicates(db, home, report_dir, min_bytes=1024**2, limit=200, progress=None):
     min_bytes=max(1,int(min_bytes)); limit=max(1,min(200,int(limit)))
     # No new filesystem traversal. SQL finds equal-size candidates.
     rows=db.execute("SELECT "+COLS+" FROM files WHERE logical IN (SELECT logical FROM files WHERE logical>=? GROUP BY logical HAVING COUNT(*)>1) ORDER BY logical DESC,id",(min_bytes,))
     groups=[]; shown=0; skipped=0; candidates=0; hashed=0
+    def update():
+        if progress:progress({"candidates":candidates,"hashed":hashed,"skipped":skipped,"groups_found":len(groups)})
     for size,group in itertools.groupby(rows,key=lambda r:r["logical"]):
         samples={}
         for row in group:
             if not personal_path(os.fsdecode(row["raw_path"]),home,report_dir):continue
             candidates+=1
+            update()
             try: key=digest(row,home,report_dir,True)
             except (OSError,ValueError): skipped+=1;continue
             samples.setdefault(key,[]).append(row)
@@ -86,7 +89,7 @@ def duplicates(db, home, report_dir, min_bytes=1024**2, limit=200):
             if len(sample)<2:continue
             full={}
             for row in sample:
-                try: key=digest(row,home,report_dir,False);hashed+=1
+                try: key=digest(row,home,report_dir,False);hashed+=1;update()
                 except (OSError,ValueError): skipped+=1;continue
                 full.setdefault(key,[]).append(row)
             for matches in full.values():
