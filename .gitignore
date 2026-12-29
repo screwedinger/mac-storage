@@ -9,3 +9,7 @@ reports/
 *.dylib
 *.so
 .build-native-*/
+
+*.sqlite
+*.sqlite-*
+.atlas-index-*

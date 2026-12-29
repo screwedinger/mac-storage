@@ -14,6 +14,8 @@ import threading
 import time
 import webbrowser
 import power
+import file_index, reports, subprocess, sqlite3
+from urllib.parse import urlsplit, parse_qs
 
 MAX_REPORT = 50 * 1024**2
 NAME = re.compile(r"storage-\d{8}-\d{6}\.json")
@@ -131,6 +133,47 @@ class Store:
         return read_regular(self.directory / (key + ".json"))
 
 
+
+class FolderStore:
+    """Use the actual Desktop reports rather than writing a second permanent copy."""
+    def __init__(self,directory):
+        self.directory=Path(directory); self.index={};self.paths={};self.cache={};self.lock=threading.RLock()
+    def refresh(self):
+        with self.lock:
+            self.index={};self.paths={}
+            for p in self.directory.glob("*.json"):
+                try:
+                    if p.is_symlink(): continue
+                    st=p.stat(); stamp=(st.st_ino,st.st_size,st.st_mtime_ns)
+                    if p not in self.cache or self.cache[p][0]!=stamp:
+                        raw=read_regular(p);d=validate(raw);key=reports.fingerprint(d)
+                        self.cache[p]=(stamp,key,{"id":key,"name":p.name,"bytes":len(raw),"timestamp_utc":d["timestamp_utc"]})
+                    _,key,item=self.cache[p];self.index[key]=item;self.paths[key]=p
+                except (OSError,ValueError,UnicodeError): continue
+            return sorted(self.index.values(),key=lambda x:x["timestamp_utc"],reverse=True)
+    def get(self,key):
+        with self.lock:
+            if key not in self.paths: raise KeyError(key)
+            raw=read_regular(self.paths[key])
+            if reports.fingerprint(validate(raw))!=key: raise ValueError("Report changed")
+            return raw
+    def save(self,raw):
+        d=validate(raw)
+        key=reports.fingerprint(d)
+        # Existing original is reused; manual imports are saved with a unique name.
+        self.refresh()
+        if key not in self.index:
+            p=self.directory/("import-"+key+".json")
+            fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with os.fdopen(fd,"wb") as f: f.write(raw)
+            self.refresh()
+        return self.index[key]
+    def index_connection(self,key):
+        d=validate(self.get(key)); meta=d.get("file_index",{})
+        name=meta.get("filename","")
+        if not re.fullmatch(r"storage-\d{8}-\d{6}\.sqlite",name): raise ValueError("No file index for this snapshot")
+        return file_index.connect(self.directory/name,meta["snapshot_id"]), d["file_analytics"]["reference_unix"]
+
 class PowerCache:
     def __init__(self):
         self.lock = threading.Lock()
@@ -176,6 +219,8 @@ def make_server(store, port=0):
             if not self.authorized():
                 return self.reply(404, {"error": "Not found"})
             path = self.path[len(prefix):]
+            url=urlsplit(path)
+            path=url.path
             try:
                 if path in ("", "viewer.html"):
                     html = SOURCE.read_text(encoding="utf-8").replace("connect-src 'none'", "connect-src 'self'")
@@ -185,13 +230,17 @@ def make_server(store, port=0):
                 if path.startswith("api/report/"):
                     return self.reply(200, store.get(path[len("api/report/"):]))
                 if path == "api/power":
-                    return self.reply(200, power_cache.get())
+                    return self.reply(200, power_cache.get()) if not isinstance(store,FolderStore) else self.reply(404,{"error":"Snapshot mode"})
+                if path.startswith("api/files/") and isinstance(store,FolderStore):
+                    db,reference=store.index_connection(path.rsplit("/",1)[-1])
+                    try: return self.reply(200,file_index.query(db,{k:v[-1] for k,v in parse_qs(url.query).items()},reference))
+                    finally: db.close()
                 return self.reply(404, {"error": "Not found"})
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError, sqlite3.Error):
                 return self.reply(404, {"error": "Unavailable"})
         def do_POST(self):
             origin = "http://127.0.0.1:" + str(self.server.server_port)
-            if not self.authorized() or self.path != prefix+"api/import" or self.headers.get("Origin") != origin:
+            if not self.authorized() or not (self.path == prefix+"api/import" or self.path.startswith(prefix+"api/reveal/")) or self.headers.get("Origin") != origin:
                 return self.reply(403, {"error": "Forbidden"})
             try:
                 n = int(self.headers.get("Content-Length", "-1"))
@@ -201,8 +250,14 @@ def make_server(store, port=0):
                 raw = self.rfile.read(n)
                 if len(raw) != n:
                     raise ValueError("Incomplete body")
+                if self.path.startswith(prefix+"api/reveal/"):
+                    if not isinstance(store,FolderStore) or os.uname().sysname!="Darwin": raise ValueError("Finder only on macOS")
+                    db,_=store.index_connection(self.path.rsplit("/",1)[-1])
+                    try: file_index.reveal(db,json.loads(raw)["id"],subprocess.run)
+                    finally: db.close()
+                    return self.reply(200,{"ok":True})
                 return self.reply(200, store.save(raw))
-            except (OSError, ValueError, UnicodeError):
+            except (OSError, ValueError, UnicodeError, KeyError, sqlite3.Error, subprocess.SubprocessError):
                 return self.reply(400, {"error": "Invalid report"})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
     return server, prefix
@@ -210,20 +265,23 @@ def make_server(store, port=0):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--report-dir", type=Path, default=DEFAULT_STORE)
-    p.add_argument("--no-desktop", action="store_true", help="do not automatically import matching Desktop scan reports")
+    p.add_argument("--report-dir", type=Path, default=reports.folder())
+    p.add_argument("--no-desktop", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--no-open", action="store_true")
     args = p.parse_args()
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         p.error("Run the dashboard as your normal user, not sudo")
     try:
-        store = Store(args.report_dir, None if args.no_desktop else Path.home()/"Desktop")
+        directory=args.report_dir
+        if directory==reports.folder(): reports.prepare()
+        if directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid!=os.getuid() or directory.stat().st_mode&0o077: raise ValueError("Report folder must be private and owned by you")
+        store = FolderStore(directory)
         server, prefix = make_server(store)
     except (OSError, ValueError) as exc:
         p.error(str(exc))
     url = "http://127.0.0.1:" + str(server.server_port) + prefix
     print("Private local dashboard:", url, flush=True)
-    print("Report store:", store.directory, "\nStop with Ctrl+C. Original reports are preserved.", flush=True)
+    print("Snapshot folder:", store.directory, "\nNo background monitoring. Stop with Ctrl+C when finished.", flush=True)
     if not args.no_open:
         webbrowser.open(url)
     try:

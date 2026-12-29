@@ -19,7 +19,45 @@ sudo /usr/bin/python3 ~/Developer/mac-storage/audit.py --json "$HOME/Desktop/sto
 
 Review new source before running with administrator privileges. Use `sudo` only for the scan, not Git, to avoid granting the Git operation root privileges or creating root-owned repository files. The scanner refuses to overwrite an existing JSON report. Progress is printed to stderr; `--json -` outputs JSON only to stdout. If `/usr/bin/python3` is unavailable, use the absolute path of an existing Python 3.8+ interpreter.
 
-## V5 — everyday workflow
+## V6 — snapshot-first workflow (recommended)
+
+In the existing clone, **as your normal user**:
+
+```bash
+cd ~/Developer/mac-storage && git pull --ff-only && python3 reports.py
+```
+
+This creates `~/Desktop/Storage Atlas Reports/` with private permissions, moves valid schema-2 audit JSONs from your Desktop into it without overwriting unrelated files, and copies only unique reports from the old V5 private store. The old store is preserved as a backup. Review any collision messages; conflicting originals stay where they are. No actual scanned files are moved or deleted.
+
+Collect a new snapshot:
+
+```bash
+sudo /usr/bin/python3 audit.py --snapshot --model-details
+```
+
+Each scan writes a JSON summary and a matching SQLite index into the same folder. This is a full, single-pass inventory of **accessible, unique regular files**; symlinks and duplicate hard links are excluded, allocated and logical sizes are separate, and the current index's temporary file is skipped. Birth dates are collected when available; the modification date is used for age filters. The index has private permissions and belongs to the invoking sudo user. Prior reports/indexes occupy real storage and will be counted in subsequent scans. Keep both files together. `--json` still writes a smaller summary-only report; `--share` remains summary-only because a full path inventory is sensitive.
+
+Open the dashboard **only when needed**, as your normal user:
+
+```bash
+python3 app.py
+```
+
+The local server reads the report folder and queries the selected SQLite index on demand. No live telemetry or periodic refresh is enabled in V6. Press Refresh to discover new snapshots, stop with Ctrl+C when finished. The standalone `open viewer.html` path has an Import folder button for all JSON summaries, with no server; full-index SQL queries and Finder reveal require the on-demand local viewer. Neither mode uploads private data. Keep actual reports out of GitHub.
+
+### File browser
+
+Search the complete snapshot by path, file type, extension and storage category. Combine arbitrary minimum/maximum size (MiB) and modification ages (days); sort by allocated or logical size, date, name, extension or type, in either direction. Results are paginated, and totals cover all matching records, not merely the page. The index is immutable and queried read-only; the actual file may change after the scan. "No extension" means the name has no suffix, e.g. LICENSE or a Unix executable. Type recognition uses suffixes and limited path heuristics, not file contents.
+
+Reveal explicitly selects an indexed file in Finder with `open -R` (normal user, no shell, no arbitrary path accepted by the endpoint). It verifies the current inode/device and regular-file type; changed/missing files are rejected. Finder is where the user may separately choose to delete items. There are no delete or move controls.
+
+### Diagnostic snapshots
+
+Every scan records the existing battery health and electrical telemetry plus a one-time process list (RSS, CPU, recognized .app group) and an optional relative power score for up to 100 processes from macOS top. RSS can double-count shared pages; process grouping uses executable bundle paths; missing scores are not zero and group scores may be partial. These are not measured watts per app, cumulative battery drain, or Apple Energy Impact equivalence claims. A historical battery table includes system and battery wattage and power source. Use the report selector to compare saved process snapshots. Thermal warnings and available CPU limits come from pmset; reliable temperature sensors are not assumed, and no temperature is fabricated. All snapshots remain local to JSON.
+
+Duplicate detection is deferred. A future optional content scan would first group equal-length files, sample or hash only candidates, then verify identical content using full SHA-256 or byte comparison. No file contents are read for this version's index; hard link deduplication is separate from content duplicate detection.
+
+## V5 — historical workflow (superseded by V6)
 
 In your existing clone, pull and launch the dashboard as your normal user:
 
@@ -148,7 +186,7 @@ Performance includes scan time, total time up through report aggregation, CPU us
 ## Tests
 
 ```bash
-python3 -m unittest -v test_audit_v2.py test_v5.py
+python3 -m unittest -v test_audit_v2.py test_v5.py test_v6.py
 # After building native reader:
 python3 -m unittest -v test_native.py
 ```

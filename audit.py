@@ -24,6 +24,7 @@ from xml.parsers.expat import ExpatError
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from file_analytics import FileAnalytics
+import diagnostics, file_index, reports, atexit, uuid
 import power
 
 GIB = 1024 ** 3
@@ -181,7 +182,7 @@ def detail_group(p):
         return "Developer locations"
     return None
 
-VERSION = "5.0.0"
+VERSION = "6.0.0"
 DEFAULT_ROOT = "/System/Volumes/Data"
 SCHEMA_VERSION = 2
 CACHE_NAMES = {"cache", "caches", "code cache", "gpucache", "shadercache",
@@ -538,6 +539,7 @@ class Audit:
             self.native = NativeBackend()
         self.native_eager = self.native is not None and profile == "full"
         self.file_analytics = FileAnalytics(Top, share)
+        self.file_index = None
         self.monitor = Monitor(self, progress, slow)
 
     def path_value(self, path):
@@ -654,6 +656,8 @@ class Audit:
                 except OSError as exc:
                     self.error(entry.path, exc)
                     continue
+                if self.file_index and (st.st_dev,st.st_ino)==self.file_index.identity:
+                    continue
                 if st.st_dev != dev:
                     self.skipped_mounts += 1
                     continue
@@ -690,6 +694,8 @@ class Audit:
                     if stat.S_ISREG(kind):
                         self.regular += 1
                         self.file_analytics.observe(entry.name, entry.path, category, st, sz)
+                        if self.file_index:
+                            self.file_index.add(entry.path,entry.name,category,owner,st,sz)
                         self.files.add(entry.path, sz)
                         self.logical_files.add(entry.path, sz)
                         if len(parts) >= 6 and parts[2] == ".ollama":
@@ -1067,6 +1073,7 @@ def parse_args():
     parser.add_argument("--tree-min-mib",type=float,default=4)
     parser.add_argument("--tree-depth",type=int,default=16)
     parser.add_argument("--model-details",action="store_true",help="read small known Ollama manifest JSON files to estimate referenced blob sizes")
+    parser.add_argument("--snapshot",action="store_true",help="save JSON and complete SQLite file index in the private Desktop report folder")
     parser.add_argument("--json",metavar="PATH",help="write new JSON report; '-' for JSON-only stdout")
     parser.add_argument("--compare",metavar="PATH",help="compare performance with earlier V2 JSON report")
     args=parser.parse_args()
@@ -1089,6 +1096,17 @@ def parse_args():
 
 def main():
     args=parse_args()
+    snapshot_id=None
+    if args.snapshot:
+        if args.share or args.engine!="python" or args.json:
+            print("--snapshot requires Python, private paths, and no --json.",file=sys.stderr);return 2
+        directory=reports.folder()
+        uid=int(os.environ.get("SUDO_UID",os.getuid()))
+        if directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid!=uid or directory.stat().st_mode&0o077:
+            print("Run python3 reports.py as your normal user first.",file=sys.stderr);return 2
+        snapshot_id=uuid.uuid4().hex
+        name="storage-"+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        args.json=str(directory/(name+".json"))
     root=os.path.abspath(args.root)
     if sys.platform!="darwin" and root==DEFAULT_ROOT:
         print("Default scan requires macOS; --root is for a test layout.",file=sys.stderr); return 2
@@ -1107,6 +1125,12 @@ def main():
                     args.tree_nodes,int(args.tree_min_mib*1024**2),args.tree_depth,args.slow,args.model_details,args.engine)
     except (OSError, ImportError, AttributeError) as exc:
         print("Cannot initialize metadata engine:", exc, file=sys.stderr); return 2
+    if snapshot_id:
+        try:
+            audit.file_index=file_index.IndexWriter(directory/(name+".sqlite"),snapshot_id)
+            atexit.register(audit.file_index.close)
+        except (OSError,ValueError) as exc:
+            print("Cannot create file index:",exc,file=sys.stderr);return 2
     print("Metadata engine:", args.engine, file=sys.stderr)
     if args.profile!="full":
         print(f"PARTIAL scan profile: {args.profile}; skipped roots are not measured.",file=sys.stderr)
@@ -1123,6 +1147,14 @@ def main():
     allocation=collect_allocation(root,audit)
     report=make_report(audit,allocation)
     report["power"]=power.collect()
+    report["diagnostics"]=diagnostics.collect(args.share)
+    if audit.file_index:
+        try:
+            t=time.monotonic()
+            audit.file_index.finish()
+            report["file_index"]={"version":1,"snapshot_id":snapshot_id,"filename":name+".sqlite","entries":audit.file_index.count,"bytes":audit.file_index.target.stat().st_size,"finalize_seconds":round(time.monotonic()-t,3)}
+        except (OSError,ValueError) as exc:
+            print("Cannot finalize file index:",exc,file=sys.stderr);return 1
     if prior:
         try: report["comparison"]=compare_reports(report,prior)
         except (ValueError,KeyError,TypeError,ZeroDivisionError):
